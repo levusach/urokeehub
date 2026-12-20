@@ -313,6 +313,11 @@ local Settings = {
     ThirdPersonKey = Enum.KeyCode.H,
     EmoteKey = Enum.KeyCode.G,
     DanceIndex = 1,
+    TrailHead = false,
+    TrailLeftHand = false,
+    TrailRightHand = false,
+    TrailLeftFoot = false,
+    TrailRightFoot = false,
     ThirdPersonBindMode = "Toggle",
     TeleportOffset = 3,
     TeleportWhitelist = {"fffdtrrrr","rivalsmaster_new"
@@ -377,6 +382,7 @@ local ConfigKeys = {
     "FlyKey", "FlyBindMode",
     "ThirdPersonKey", "ThirdPersonBindMode",
     "EmoteKey", "DanceIndex",
+    "TrailHead", "TrailLeftHand", "TrailRightHand", "TrailLeftFoot", "TrailRightFoot",
     "TeleportOffset", "TeleportWhitelist",
 }
 
@@ -415,6 +421,8 @@ RuntimeEnvironment.uorkeeConfigSections = {
         VictoryMusicStartOffset5 = true,
     },
     Visuals = {
+        TrailHead = true, TrailLeftHand = true, TrailRightHand = true,
+        TrailLeftFoot = true, TrailRightFoot = true,
         ESPEnabled = true,
         NamesESP = true,
         BoundaryESPEnabled = true,
@@ -2203,7 +2211,29 @@ end, "FakeLagRelease")
 Content = movementPage
 end
 
+MenuUI.TrailSlots = {
+    {"Head", "Head"},
+    {"LeftHand", "Left Arm", "LeftLowerArm", "Left Arm"},
+    {"RightHand", "Right Arm", "RightLowerArm", "Right Arm"},
+    {"LeftFoot", "Left Leg", "LeftLowerLeg", "Left Leg"},
+    {"RightFoot", "Right Leg", "RightLowerLeg", "Right Leg"},
+}
+MenuUI.BuildTrailCard = function()
+    local page = Content
+    local _, body = MenuUI.makeSettingsCard("Limb Trails", "Third person only. Pick any combination to trace your movement and dances.")
+    Content = body
+    for _, slot in ipairs(MenuUI.TrailSlots) do
+        local key = "Trail" .. slot[1]
+        addToggle(slot[2], Settings[key], function(enabled)
+            Settings[key] = enabled
+            local third = RuntimeEnvironment.uorkeeThirdPersonState
+            if third and third.RefreshTrails then third.RefreshTrails() end
+        end, key)
+    end
+    Content = page
+end
 Content = MenuUI.Pages.visuals
+MenuUI.BuildTrailCard()
 do
 local visualsPage = Content
 local _, cameraBody = MenuUI.makeSettingsCard("Scope Overlay", "Replace weapon scope images with clean cross bars.")
@@ -5404,7 +5434,61 @@ do
         RuntimeEnvironment.uorkeeOriginalCameraSettings = state.Original
     end
 
+    state.Trails = {}
+    state.RefreshTrails = function(color)
+        local model = state.Avatar
+        if not model or not model.Parent then return end
+        color = color or themeColor()
+        local gradient = ColorSequence.new({
+            ColorSequenceKeypoint.new(0, color:Lerp(Color3.new(1,1,1), 0.62)),
+            ColorSequenceKeypoint.new(0.24, color),
+            ColorSequenceKeypoint.new(1, color:Lerp(Color3.new(0,0,0), 0.38)),
+        })
+        for _, slot in ipairs(MenuUI.TrailSlots) do
+            local key = "Trail" .. slot[1]
+            local effect = state.Trails[key]
+            if not Settings[key] then
+                if effect then
+                    effect.ribbon:Destroy()
+                    effect.a:Destroy()
+                    effect.b:Destroy()
+                    state.Trails[key] = nil
+                end
+                continue
+            end
+            if effect then
+                effect.ribbon.Color = gradient
+                continue
+            end
+            local part = model:FindFirstChild(slot[1])
+            if not part and slot[3] then
+                part = model:FindFirstChild(slot[3]) or model:FindFirstChild(slot[4])
+            end
+            if not part or not part:IsA("BasePart") then continue end
+            local head = slot[1] == "Head"
+            local y = head and part.Size.Y*0.25 or (part.Name == slot[1] and 0 or -part.Size.Y*0.36)
+            local z = head and part.Size.Z*0.46 or 0
+            local half = head and 0.19 or 0.14
+            local a = create("Attachment", part, {Name=key.."A", Position=Vector3.new(-half,y,z)})
+            local b = create("Attachment", part, {Name=key.."B", Position=Vector3.new(half,y,z)})
+            local ribbon = create("Trail", part, {
+                Name = "uorkee" .. key, Attachment0 = a, Attachment1 = b,
+                FaceCamera = true, Color = gradient, LightEmission = 0.85, LightInfluence = 0,
+                Lifetime = 0.42, MinLength = 0.025, MaxLength = 10,
+                WidthScale = NumberSequence.new(1, 0),
+                Transparency = NumberSequence.new({
+                    NumberSequenceKeypoint.new(0, 0.05),
+                    NumberSequenceKeypoint.new(0.45, 0.32),
+                    NumberSequenceKeypoint.new(1, 1),
+                }),
+            })
+            state.Trails[key] = {ribbon=ribbon, a=a, b=b}
+        end
+    end
+    registerRefresh(state.RefreshTrails)
+
     state.RestoreVisibility = function()
+        table.clear(state.Trails)
         if state.CloseWheel then state.CloseWheel(false) end
         state.Dance = nil
         state.AvatarRequest = nil
@@ -6033,6 +6117,7 @@ do
                 if state.Avatar.Parent ~= workspace then
                     state.Avatar.Parent = workspace
                     task.defer(state.PlayDance, state.Avatar)
+                    state.RefreshTrails()
                     for _, part in ipairs(state.VisualParts) do
                         part.CanCollide = false
                         part.CanTouch = false
