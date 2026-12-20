@@ -4885,8 +4885,8 @@ do
     end)
 end
 
-local function hoveredPlayer()
-    local target = Mouse.Target
+local function hoveredPlayer(target)
+    target = target or Mouse.Target
     local current = target
 
     while current and current ~= workspace do
@@ -5069,12 +5069,30 @@ RunService:BindToRenderStep("uorkeeTriggerbot", Enum.RenderPriority.Camera.Value
     Camera = workspace.CurrentCamera
     if not Camera then return end
 
-    local aimedHead = aimbotBindActive() and RuntimeEnvironment.uorkeeAimTargetPart or nil
+    local assisted = aimbotBindActive()
+    local aimedHead = assisted and RuntimeEnvironment.uorkeeAimTargetPart or nil
+    local raycastParameters = RaycastParams.new()
+    raycastParameters.FilterType = Enum.RaycastFilterType.Exclude
+    local excluded = {Camera}
+    if LocalPlayer.Character then table.insert(excluded, LocalPlayer.Character) end
+    local models = workspace:FindFirstChild("ViewModels")
+    local firstPerson = models and models:FindFirstChild("FirstPerson")
+    if firstPerson then table.insert(excluded, firstPerson) end
+    raycastParameters.FilterDescendantsInstances = excluded
+    raycastParameters.IgnoreWater = true
     local player
-    if aimedHead and aimedHead.Parent then
+    if assisted then
+        if not aimedHead or not aimedHead.Parent then return end
         player = Players:GetPlayerFromCharacter(aimedHead.Parent)
     else
-        player = hoveredPlayer()
+        -- The first object on the crosshair ray must itself be a head.
+        local centre = viewportCenter()
+        local ray = Camera:ViewportPointToRay(centre.X, centre.Y)
+        local hit = workspace:Raycast(ray.Origin, ray.Direction * 10000, raycastParameters)
+        local part = hit and hit.Instance
+        if not part or (part.Name ~= "Head" and part.Name ~= "HitboxHead"
+            and part.Name ~= "PhysicalHitboxHead" and part.Name ~= "HitboxHeadSmall") then return end
+        player = hoveredPlayer(part)
     end
     if not player or player == LocalPlayer or sameTeam(player) then return end
 
@@ -5090,10 +5108,14 @@ RunService:BindToRenderStep("uorkeeTriggerbot", Enum.RenderPriority.Camera.Value
         end
     end
 
+    local now = os.clock()
+    if now - lastTrigger < Settings.TriggerDelay then return end
+    if not assisted then
+        lastTrigger = now
+        clickTriggerMouse(player, knifeEquipped)
+        return
+    end
     local head = aimedHead
-        or character:FindFirstChild("HitboxHead")
-        or character:FindFirstChild("PhysicalHitboxHead")
-        or character:FindFirstChild("Head")
     if not head or not head:IsDescendantOf(character) then return end
 
     -- When the aimbot owns the target, finish the last fraction of the camera
@@ -5111,19 +5133,13 @@ RunService:BindToRenderStep("uorkeeTriggerbot", Enum.RenderPriority.Camera.Value
     if not onScreen or projected.Z <= 0 then return end
     local centre = viewportCenter()
     local aimError = (Vector2.new(projected.X, projected.Y) - centre).Magnitude
-    if aimError > (aimedHead and 0.85 or 2.25) then return end
+    if aimError > 0.85 then return end
 
     -- Always perform this obstruction check for trigger shots, independently
     -- of the optional aimbot wall-check setting.
-    local raycastParameters = RaycastParams.new()
-    raycastParameters.FilterType = Enum.RaycastFilterType.Exclude
-    raycastParameters.FilterDescendantsInstances = {LocalPlayer.Character}
-    raycastParameters.IgnoreWater = true
     local hit = workspace:Raycast(origin, aimPosition - origin, raycastParameters)
     if not hit or not hit.Instance or not hit.Instance:IsDescendantOf(character) then return end
 
-    local now = os.clock()
-    if now - lastTrigger < Settings.TriggerDelay then return end
     lastTrigger = now
     clickTriggerMouse(player, knifeEquipped)
 end)
