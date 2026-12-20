@@ -5558,8 +5558,6 @@ do
 
     state.ArmParts = {}
     state.ResetArms = function()
-        if state.ArmAdded then state.ArmAdded:Disconnect() end
-        state.ArmAdded, state.ArmCamera = nil, nil
         for part, previous in pairs(state.ArmParts) do
             if part.Parent then part.LocalTransparencyModifier = previous end
         end
@@ -5567,33 +5565,31 @@ do
     end
 
     state.HideArms = function(view)
-        if state.ArmCamera ~= view then
-            state.ResetArms()
-            state.ArmCamera = view
-            local function track(part)
-                if not part:IsA("BasePart") then return end
-                local node = part
-                while node and node ~= view do
-                    local name = node.Name:lower():gsub("[ _%-]", "")
-                    if name:find("arm", 1, true) and not name:find("charm", 1, true)
-                        or name:find("hand", 1, true) and not name:find("handle", 1, true)
-                        or name:find("glove", 1, true) or name:find("sleeve", 1, true) then
-                        if state.ArmParts[part] == nil then
-                            state.ArmParts[part] = part.LocalTransparencyModifier
-                        end
-                        return
-                    end
-                    node = node.Parent
+        local models = workspace:FindFirstChild("ViewModels")
+        local folder = models and models:FindFirstChild("FirstPerson")
+        local prefix = LocalPlayer.Name .. " - "
+        local function hide(part)
+            if not part or not part:IsA("BasePart") then return end
+            if state.ArmParts[part] == nil then
+                state.ArmParts[part] = part.LocalTransparencyModifier
+            end
+            part.LocalTransparencyModifier = 1
+        end
+        local function scan(container)
+            for _, model in ipairs(container:GetChildren()) do
+                if model.Name:sub(1, #prefix) == prefix then
+                    hide(model:FindFirstChild("LeftArm"))
+                    hide(model:FindFirstChild("RightArm"))
                 end
             end
-            state.ArmAdded = view.DescendantAdded:Connect(track)
-            for _, item in ipairs(view:GetDescendants()) do track(item) end
         end
+        if folder then scan(folder) end
+        scan(view)
         for part, previous in pairs(state.ArmParts) do
-            if part:IsDescendantOf(view) then
-                part.LocalTransparencyModifier = 1
-            else
-                if part.Parent then part.LocalTransparencyModifier = previous end
+            local model = part.Parent
+            if not model or not model.Parent or (model.Parent ~= folder and model.Parent ~= view)
+                or model.Name:sub(1, #prefix) ~= prefix then
+                if model then part.LocalTransparencyModifier = previous end
                 state.ArmParts[part] = nil
             end
         end
