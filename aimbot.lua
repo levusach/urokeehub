@@ -3983,7 +3983,7 @@ local function showNeonStatue(player, statue, reason)
         AlwaysOnTop = true,
         LightInfluence = 0,
         MaxDistance = 10000,
-        Size = UDim2.new(0, 280, 0, 48),
+        Size = UDim2.new(0, 214, 0, 38),
         StudsOffset = Vector3.new(0, 2.65, 0),
     })
     local label = create("TextLabel", billboard, {
@@ -3992,8 +3992,8 @@ local function showNeonStatue(player, statue, reason)
         BackgroundTransparency = 0.22,
         BorderSizePixel = 0,
         Text = statueTextFor(player),
-        TextColor3 = themeColor(),
-        TextSize = 16,
+        TextColor3 = statueColor:Lerp(Color3.new(1,1,1), 0.85),
+        TextSize = 14,
         TextScaled = false,
         TextWrapped = true,
         TextStrokeColor3 = Color3.fromRGB(0, 0, 0),
@@ -4001,42 +4001,93 @@ local function showNeonStatue(player, statue, reason)
         Font = Enum.Font.GothamBlack,
     })
     addCorner(label, 12)
-    local stroke = addStroke(label, themeColor(), 1.4, 0.2)
+    local stroke = addStroke(label, statueColor, 1, 0.36)
+    create("UIGradient", label, {
+        Rotation = 90,
+        Transparency = NumberSequence.new(0, 0.12),
+    })
+    local accent = create("Frame", label, {
+        AnchorPoint = Vector2.new(0.5, 0.5),
+        Position = UDim2.fromScale(0.5, 1),
+        Size = UDim2.fromOffset(0, 2),
+        BackgroundColor3 = statueColor,
+        BorderSizePixel = 0,
+    })
+    TweenService:Create(accent, TweenInfo.new(0.42, Enum.EasingStyle.Quart),
+        {Size = UDim2.fromOffset(72, 2)}):Play()
+    local center, bounds = statue:GetBoundingBox()
+    local shades = {}
 
     local parts = {}
-    local fires = {}
+    local wisps = {}
+    local function tintFlames(color)
+        local dark = color:Lerp(Color3.new(0,0,0), 0.55)
+        local edge = ColorSequence.new(dark, color)
+        local core = ColorSequence.new({
+            ColorSequenceKeypoint.new(0, color),
+            ColorSequenceKeypoint.new(0.38, color:Lerp(Color3.new(1,1,1), 0.64)),
+            ColorSequenceKeypoint.new(1, color),
+        })
+        for _, w in ipairs(wisps) do
+            w.halo.Color = edge
+            w.core.Color = core
+        end
+    end
+    local function ribbon(a, b, halo)
+        return create("Beam", a.Parent, {
+            Name = halo and "AuroraVeil" or "AuroraFilament",
+            Attachment0 = a, Attachment1 = b,
+            FaceCamera = true, Segments = 12,
+            LightInfluence = 0, LightEmission = halo and 0.48 or 0.95,
+            Width0 = halo and 0.55 or 0.17, Width1 = 0,
+            Transparency = NumberSequence.new({
+                NumberSequenceKeypoint.new(0, 1),
+                NumberSequenceKeypoint.new(0.23, halo and 0.62 or 0.16),
+                NumberSequenceKeypoint.new(0.66, halo and 0.78 or 0.4),
+                NumberSequenceKeypoint.new(1, 1),
+            }),
+        })
+    end
     local fireColor = statueColor:Lerp(Color3.new(0, 0, 0), 0.2)
     local fireSecondaryColor = statueColor:Lerp(Color3.new(0, 0, 0), 0.42)
     for _, descendant in ipairs(statue:GetDescendants()) do
         if descendant:IsA("BasePart") and descendant.Transparency < 0.95 then
             parts[#parts + 1] = descendant
-            local lowerName = string.lower(descendant.Name)
-            local carriesFire = lowerName == "head" or lowerName == "torso"
-                or lowerName == "uppertorso" or lowerName == "lowertorso"
-                or lowerName == "leftupperarm" or lowerName == "rightupperarm"
-                or lowerName == "leftupperleg" or lowerName == "rightupperleg"
-                or lowerName == "left arm" or lowerName == "right arm"
-                or lowerName == "left leg" or lowerName == "right leg"
-            if carriesFire then
-                local flame
-                pcall(function()
-                    flame = create("Fire", descendant, {
-                        Name = "uorkeeNeonFire",
-                        Color = fireColor,
-                        SecondaryColor = fireSecondaryColor,
-                        Heat = 4.5,
-                        Size = math.clamp(
-                            math.max(descendant.Size.X, descendant.Size.Y, descendant.Size.Z) * 1.15,
-                            1.35,
-                            3.8
-                        ),
+            local height = math.clamp(0.5 + (descendant.Position.Y - center.Position.Y)
+                / math.max(bounds.Y, 0.1), 0, 1)
+            local shade = 0.62 * (1 - height)
+            shades[descendant] = shade
+            descendant.Color = statueColor:Lerp(Color3.new(0,0,0), shade)
+            local name = descendant.Name:lower()
+            local torso = name == "torso" or name == "uppertorso"
+            local head = name == "head"
+            local limb = name:match("upperarm$") or name:match("upperleg$")
+                or name:match(" arm$") or name:match(" leg$")
+            if torso or head or limb then
+                local count = torso and 5 or 2
+                local size = descendant.Size
+                for index = 1, count do
+                    local angle = math.pi * 2 * (index - 1) / count + (limb and 0.72 or 0)
+                    local offset = Vector3.new(math.cos(angle)*size.X*0.49,
+                        -size.Y*0.22, math.sin(angle)*size.Z*0.49)
+                    local base = descendant.CFrame:PointToWorldSpace(offset)
+                    local phase = #wisps * 2.4 + math.random()
+                    local length = (head and 1.6 or torso and 2.45 or 1.85) * (0.85 + math.random()*0.32)
+                    local frame = descendant.CFrame:ToObjectSpace(CFrame.new(base))
+                    local a = create("Attachment", descendant, {
+                        CFrame = frame * CFrame.Angles(0, angle, 0.9),
                     })
-                end)
-                if flame then fires[#fires + 1] = flame end
+                    local b = create("Attachment", descendant, {CFrame = frame * CFrame.new(0,length,0)})
+                    wisps[#wisps+1] = {
+                        tip = b, frame = frame, phase = phase, length = length,
+                        halo = ribbon(a,b,true), core = ribbon(a,b,false),
+                    }
+                end
             end
         end
     end
 
+    tintFlames(statueColor)
     local glowParent = statue:FindFirstChild("UpperTorso", true)
         or statue:FindFirstChild("Torso", true)
         or statue:FindFirstChild("LowerTorso", true)
@@ -4048,17 +4099,18 @@ local function showNeonStatue(player, statue, reason)
             glowLight = create("PointLight", glowParent, {
                 Name = "uorkeeNeonFireGlow",
                 Color = fireColor,
-                Brightness = 1.55,
-                Range = 12,
+                Brightness = 3,
+                Range = 8,
                 Shadows = false,
             })
+            TweenService:Create(glowLight, TweenInfo.new(0.65), {Brightness = 0.85}):Play()
         end)
         pcall(function()
             emberEmitter = create("ParticleEmitter", glowParent, {
                 Name = "uorkeeNeonEmbers",
                 Texture = "rbxasset://textures/particles/sparkles_main.dds",
                 Enabled = true,
-                Rate = 18,
+                Rate = 12,
                 Color = ColorSequence.new(fireColor, fireSecondaryColor),
                 LightEmission = 1,
                 LightInfluence = 0,
@@ -4083,10 +4135,15 @@ local function showNeonStatue(player, statue, reason)
             })
         end)
     end
+    if emberEmitter then emberEmitter:Emit(24) end
     ActiveStatues[statue] = {
+        shades = shades,
+        accent = accent,
         player = player,
         parts = parts,
-        fires = fires,
+        wisps = wisps,
+        tintFlames = tintFlames,
+        origin = glowParent.Position,
         glowLight = glowLight,
         emberEmitter = emberEmitter,
         label = label,
@@ -4113,21 +4170,19 @@ registerRefresh(function(color)
             ActiveStatues[statue] = nil
         else
             for _, part in ipairs(data.parts) do
-                if part.Parent then part.Color = color end
+                if part.Parent then part.Color = color:Lerp(Color3.new(0,0,0), data.shades[part]) end
             end
-            for _, flame in ipairs(data.fires or {}) do
-                if flame.Parent then
-                    flame.Color = fireColor
-                    flame.SecondaryColor = fireSecondaryColor
-                end
-            end
+            data.tintFlames(color)
             if data.glowLight and data.glowLight.Parent then
                 data.glowLight.Color = fireColor
             end
             if data.emberEmitter and data.emberEmitter.Parent then
                 data.emberEmitter.Color = ColorSequence.new(fireColor, fireSecondaryColor)
             end
-            if data.label and data.label.Parent then data.label.TextColor3 = color end
+            if data.label and data.label.Parent then
+                data.label.TextColor3 = color:Lerp(Color3.new(1,1,1), 0.85)
+                data.accent.BackgroundColor3 = color
+            end
             if data.stroke and data.stroke.Parent then data.stroke.Color = color end
             if data.outline and data.outline.Parent then
                 data.outline.FillColor = color
@@ -4136,6 +4191,37 @@ registerRefresh(function(color)
         end
     end
 end)
+
+do
+    local elapsed = 0
+    DeathGlobalConnections[#DeathGlobalConnections+1] = RunService.Heartbeat:Connect(function(dt)
+        elapsed += dt
+        if elapsed < 1/30 or not next(ActiveStatues) then return end
+        elapsed = 0
+        local camera = workspace.CurrentCamera
+        if not camera then return end
+        local now = os.clock()
+        for statue, data in pairs(ActiveStatues) do
+            if not statue.Parent then
+                ActiveStatues[statue] = nil
+                continue
+            end
+            if (camera.CFrame.Position - data.origin).Magnitude > 135 then continue end
+            for _, w in ipairs(data.wisps) do
+                local t = now * 4.1 + w.phase
+                local sway = math.sin(t)*0.32 + math.sin(now*2)*0.18
+                local height = w.length*(1 + 0.17*math.sin(t*1.65) + 0.07*math.cos(t*3))
+                w.tip.CFrame = w.frame * CFrame.new(sway, height, math.cos(t)*0.24)
+                    * CFrame.Angles(0, t*0.8, 0.75)
+                local curl = 0.58 + math.sin(t+1.3)*0.26
+                local tail = 0.64 + math.cos(t*1.2)*0.31
+                w.core.CurveSize0, w.core.CurveSize1 = curl, tail
+                w.halo.CurveSize0, w.halo.CurveSize1 = curl*1.2, tail*1.15
+                w.halo.Width0 = 0.54 + 0.14*math.cos(t*1.65)
+            end
+        end
+    end)
+end
 
 local function normalizedStateName(name)
     return string.lower(tostring(name or "")):gsub("[%s_%-]", "")
@@ -5270,6 +5356,7 @@ do
 
     state.Capture = function(currentCamera)
         if state.Original then return end
+        state.FixedFov = state.IdleFov or currentCamera.FieldOfView
         state.Original = {
             MinZoom = LocalPlayer.CameraMinZoomDistance,
             MaxZoom = LocalPlayer.CameraMaxZoomDistance,
@@ -5298,6 +5385,7 @@ do
 
     state.Restore = function()
         state.RestoreVisibility()
+        state.FixedFov = nil
         if not state.Original then
             state.Applied = false
             return
@@ -5395,11 +5483,19 @@ do
             if not state.Alive or stopped then return end
             if not state.Active() then
                 if state.Applied then state.Restore() end
+                local view = workspace.CurrentCamera
+                if view and not UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton2) then
+                    state.IdleFov = view.FieldOfView
+                end
                 return
             end
 
             state.EnforceProperties()
             local currentCamera = workspace.CurrentCamera or Camera
+            if currentCamera and state.FixedFov
+                and math.abs(currentCamera.FieldOfView - state.FixedFov) > 0.001 then
+                currentCamera.FieldOfView = state.FixedFov
+            end
             local character = LocalPlayer.Character
             local humanoid = character and character:FindFirstChildOfClass("Humanoid")
             local root = character and character:FindFirstChild("HumanoidRootPart")
