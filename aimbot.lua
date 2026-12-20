@@ -5388,6 +5388,7 @@ do
     end
 
     state.RestoreVisibility = function()
+        state.Dance = nil
         state.AvatarRequest = nil
         if state.Avatar then state.Avatar:Destroy() end
         state.Avatar, state.Hidden, state.VisualParts = nil, nil, nil
@@ -5406,24 +5407,89 @@ do
     end
 
     state.PlayRampage = function(model)
+        if model ~= state.Avatar or not model.Parent then return end
         local dancer = model:FindFirstChildOfClass("Humanoid")
-        if not dancer or dancer.RigType ~= Enum.HumanoidRigType.R15 then return end
+        if not dancer then return end
+        local dance = {joints = {}, start = os.clock()}
+        state.Dance = dance
+        for _, joint in ipairs(model:GetDescendants()) do
+            if joint:IsA("Motor6D") then
+                dance.joints[joint.Name:gsub(" ", "")] = {motor = joint, rest = joint.C0}
+            end
+        end
+        if dancer.RigType ~= Enum.HumanoidRigType.R15 then return end
         local animator = dancer:FindFirstChildOfClass("Animator") or Instance.new("Animator", dancer)
-        local function loop(track)
+        local function current()
+            return state.Dance == dance and state.Avatar == model and model.Parent ~= nil
+        end
+        local function verify(track)
             track.Looped = true
             track.Priority = Enum.AnimationPriority.Action
+            local deadline = os.clock() + 4
+            repeat
+                task.wait(0.1)
+                if not current() then return false end
+                if track.IsPlaying and track.Length > 0 and track.TimePosition > 0 then
+                    dance.track = track
+                    for _, link in pairs(dance.joints) do link.motor.C0 = link.rest end
+                    return true
+                end
+            until os.clock() >= deadline
+            track:Stop(0)
+            return false
         end
-        local listener = animator.AnimationPlayed:Connect(loop)
+        -- Catalog emotes wrap an Animation with its own playback ID.
+        local direct, result = pcall(function()
+            local objects = game:GetObjects("rbxassetid://92849748107049")
+            local id
+            for _, object in ipairs(objects) do
+                local clip = object:IsA("Animation") and object or object:FindFirstChildWhichIsA("Animation", true)
+                if clip then id = clip.AnimationId end
+                object:Destroy()
+            end
+            if not current() or not id or id == "" then return false end
+            local clip = Instance.new("Animation")
+            clip.AnimationId = id
+            clip.Parent = model
+            local track = animator:LoadAnimation(clip)
+            track:Play(0.15)
+            return verify(track)
+        end)
+        if (direct and result) or not current() then return end
         local ok, played = pcall(function()
             return dancer:PlayEmoteAsync("UorkeeRampage")
         end)
-        listener:Disconnect()
-        if state.Avatar ~= model or not model.Parent then return end
-        if not ok or not played then
-            warn("uorkee: Rampage Dance unavailable", played)
-            return
+        if not current() then return end
+        if ok and played then
+            for _, track in ipairs(animator:GetPlayingAnimationTracks()) do
+                if verify(track) or not current() then return end
+            end
         end
-        for _, track in ipairs(animator:GetPlayingAnimationTracks()) do loop(track) end
+        warn("uorkee: using local dance", result, played)
+    end
+
+    state.UpdateDance = function()
+        local dance = state.Dance
+        if not dance or (dance.track and dance.track.IsPlaying) then return end
+        local phase = (os.clock() - dance.start) * math.pi * 2.1
+        local swing, bounce = math.sin(phase), math.cos(2 * phase)
+        local function pose(name, x, y, z, drop)
+            local link = dance.joints[name]
+            if link then
+                link.motor.C0 = CFrame.new(0, drop or 0, 0) * link.rest * CFrame.Angles(x,y,z)
+            end
+        end
+        pose("Root", 0.06, swing*0.25, -swing*0.1, -0.12*(1-bounce))
+        pose("Waist", -0.12+0.12*bounce, -0.5*swing, swing*0.22)
+        pose("Neck", 0.14*bounce, swing*0.2, -swing*0.15)
+        for _, side in ipairs({-1,1}) do
+            local limb = side == -1 and "Left" or "Right"
+            local beat = side*swing
+            pose(limb.."Shoulder", 1.15+beat*0.95, -0.4*side, side*(0.65+0.3*bounce))
+            pose(limb.."Elbow", 0.85-0.55*beat, 0, 0)
+            pose(limb.."Hip", 0.4*math.max(0,beat), 0.16*side, 0.11*side)
+            pose(limb.."Knee", -0.55*math.max(0,beat), 0, 0)
+        end
     end
 
     state.LoadAvatar = function(character, humanoid)
@@ -5669,6 +5735,7 @@ do
 
     state.Connections[#state.Connections+1] = RunService.PreSimulation:Connect(function()
         if not state.VisualParts then return end
+        state.UpdateDance()
         for _, part in ipairs(state.VisualParts) do
             if part.CanCollide then part.CanCollide = false end
             if part.CanTouch then part.CanTouch = false end
