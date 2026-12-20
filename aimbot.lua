@@ -5512,6 +5512,7 @@ do
         {"Rampage", 92849748107049}, {"Griddy", 94390673851036},
         {"Gangnam Style", 116999664042964}, {"Floss", 5917570207},
         {"Wednesday", 111307624328140}, {"Caramelldansen", 130815097772428},
+        {"Take the L", 122624487269599},
     }
     state.PlayDance = function(model)
         if model ~= state.Avatar or not model.Parent then return end
@@ -5622,8 +5623,8 @@ do
         local step=math.pi*2/#state.Emotes
         for i,emote in ipairs(state.Emotes) do
             local angle=(i-1)*step
-            local x,y=210+math.sin(angle)*136,210-math.cos(angle)*136
-            local title=label(wheel,emote[1],x,y+12,116,32,13)
+            local x,y=210+math.sin(angle)*142,210-math.cos(angle)*142
+            local title=label(wheel,emote[1],x,y+12,104,30,12)
             addCorner(title,14)
             items[i]={title=title,number=label(wheel,string.format("%02d",i),x,y-15,80,18,12)}
             create("Frame",wheel,{AnchorPoint=Vector2.new(.5,.5),
@@ -5699,13 +5700,30 @@ do
     state.UpdateDance = function()
         local dance = state.Dance
         if not dance or (dance.track and dance.track.IsPlaying) then return end
-        local phase = (os.clock() - dance.start) * math.pi * ({2.1,1.8,2.2,2.6,1.55,2.4})[dance.index]
+        local phase = (os.clock() - dance.start) * math.pi * ({2.1,1.8,2.2,2.6,1.55,2.4,2.25})[dance.index]
         local swing, bounce = math.sin(phase), math.cos(2 * phase)
         local function pose(name, x, y, z, drop)
             local link = dance.joints[name]
             if link then
                 link.motor.C0 = CFrame.new(0, drop or 0, 0) * link.rest * CFrame.Angles(x,y,z)
             end
+        end
+        if dance.index == 7 then
+            local hop = math.abs(swing)
+            pose("Root", -0.08, 0.18*swing, -0.12*swing, 0.32*hop-0.09)
+            pose("Waist", -0.15, -0.2*swing, 0.17*swing)
+            pose("Neck", 0.1*bounce, 0, -0.12*swing)
+            pose("RightShoulder", 1.36, 0.35, 0.45)
+            pose("RightElbow", 1.78, 0.12, -0.78)
+            pose("LeftShoulder", -0.35, 0, -0.65)
+            pose("LeftElbow", 0.85, 0, 0.95)
+            for _, side in ipairs({-1,1}) do
+                local limb = side == -1 and "Left" or "Right"
+                local kick = math.max(0,side*swing)
+                pose(limb.."Hip", 0.14+1.14*kick, -0.18*side, side*(0.1+0.38*kick))
+                pose(limb.."Knee", -0.12-0.65*(1-hop), 0, 0)
+            end
+            return
         end
         pose("Root", 0.06, swing*0.25, -swing*0.1, -0.12*(1-bounce))
         pose("Waist", -0.12+0.12*bounce, -0.5*swing, swing*0.22)
