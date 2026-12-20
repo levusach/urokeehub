@@ -5372,6 +5372,11 @@ do
     end
 
     state.RestoreVisibility = function()
+        state.AvatarRequest = nil
+        if state.Avatar then state.Avatar:Destroy() end
+        state.Avatar, state.Pose, state.Hidden = nil, nil, nil
+        if state.AppearanceAdded then state.AppearanceAdded:Disconnect() end
+        state.AppearanceAdded = nil
         for object, originalTransparency in pairs(state.OriginalLocalTransparency) do
             pcall(function()
                 if object.Parent then
@@ -5381,6 +5386,75 @@ do
         end
         table.clear(state.OriginalLocalTransparency)
         state.VisibilityCharacter = nil
+    end
+
+    state.LoadAvatar = function(character, humanoid)
+        local request = {}
+        state.AvatarRequest = request
+        state.VisibilityCharacter = character
+        task.spawn(function()
+            local function current()
+                return state.Alive and state.Active() and state.AvatarRequest == request
+                    and LocalPlayer.Character == character and humanoid.Health > 0
+            end
+            local rig = humanoid.RigType
+            local ok, model = pcall(function()
+                local description = Players:GetHumanoidDescriptionFromUserIdAsync(LocalPlayer.UserId)
+                return Players:CreateHumanoidModelFromDescriptionAsync(description, rig)
+            end)
+            if not ok and current() then
+                ok, model = pcall(function()
+                    return Players:CreateHumanoidModelFromDescriptionAsync(humanoid:GetAppliedDescription(), rig)
+                end)
+            end
+            if not ok then
+                if current() then warn("uorkee avatar unavailable", model) end
+                return
+            end
+            if not current() then
+                model:Destroy()
+                if state.AvatarRequest == request then state.RestoreVisibility() end
+                return
+            end
+            local pose, body = {}, {}
+            model.Name = "uorkeeLocalAvatar"
+            for _, item in ipairs(model:GetDescendants()) do
+                if item:IsA("BaseScript") or item:IsA("ModuleScript") or item:IsA("Animator") then
+                    item:Destroy()
+                elseif item:IsA("Humanoid") then
+                    item.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None
+                    item.EvaluateStateMachine = false
+                    item.BreakJointsOnDeath = false
+                elseif item:IsA("BasePart") then
+                    item.CanCollide, item.CanTouch, item.CanQuery = false, false, false
+                    item.Massless = true
+                    item.LocalTransparencyModifier = 0
+                    item.Anchored = item.Parent == model
+                    if item.Parent == model then
+                        body[item.Name] = true
+                        pose[#pose+1] = item
+                    end
+                elseif item:IsA("Motor6D") then
+                    item.Enabled = false
+                end
+            end
+            -- Keep accessory welds attached to the matching anchored body parts.
+            if not body.Head or not body.HumanoidRootPart or not current() then
+                model:Destroy()
+                return
+            end
+            local hidden = setmetatable({}, {__mode = "k"})
+            local function track(item)
+                if not item:IsA("BasePart") then return end
+                if (item.Parent == character and body[item.Name])
+                    or item:FindFirstAncestorOfClass("Accessory") then
+                    hidden[item] = true
+                end
+            end
+            for _, item in ipairs(character:GetDescendants()) do track(item) end
+            state.AppearanceAdded = character.DescendantAdded:Connect(track)
+            state.Avatar, state.Pose, state.Hidden = model, pose, hidden
+        end)
     end
 
     state.Restore = function()
@@ -5501,21 +5575,47 @@ do
             local root = character and character:FindFirstChild("HumanoidRootPart")
             local focusPart = character and (character:FindFirstChild("Head") or root)
             if not currentCamera or not humanoid or humanoid.Health <= 0
-                or not root or not focusPart then return end
+                or not root or not focusPart then
+                if state.VisibilityCharacter then state.RestoreVisibility() end
+                return
+            end
 
             if state.VisibilityCharacter ~= character then
                 state.RestoreVisibility()
-                state.VisibilityCharacter = character
+                state.LoadAvatar(character, humanoid)
             end
-            for _, descendant in ipairs(character:GetDescendants()) do
-                if descendant:IsA("BasePart") or descendant:IsA("Decal") then
-                    pcall(function()
-                        if state.OriginalLocalTransparency[descendant] == nil then
-                            state.OriginalLocalTransparency[descendant] =
-                                descendant.LocalTransparencyModifier
+            if state.Avatar then
+                for _, part in ipairs(state.Pose) do
+                    local source = character:FindFirstChild(part.Name)
+                    if source and source:IsA("BasePart") then
+                        part.CFrame = source.CFrame
+                        part.LocalTransparencyModifier = 0
+                    else
+                        part.LocalTransparencyModifier = 1
+                    end
+                end
+                if state.Avatar.Parent ~= workspace then state.Avatar.Parent = workspace end
+                for part in pairs(state.Hidden) do
+                    if part:IsDescendantOf(character) then
+                        if state.OriginalLocalTransparency[part] == nil then
+                            state.OriginalLocalTransparency[part] = part.LocalTransparencyModifier
                         end
-                        descendant.LocalTransparencyModifier = 0
-                    end)
+                        part.LocalTransparencyModifier = 1
+                    else
+                        local previous = state.OriginalLocalTransparency[part]
+                        if previous ~= nil then part.LocalTransparencyModifier = previous end
+                        state.OriginalLocalTransparency[part] = nil
+                        state.Hidden[part] = nil
+                    end
+                end
+            else
+                for _, part in ipairs(character:GetChildren()) do
+                    if part:IsA("BasePart") then
+                        if state.OriginalLocalTransparency[part] == nil then
+                            state.OriginalLocalTransparency[part] = part.LocalTransparencyModifier
+                        end
+                        part.LocalTransparencyModifier = 0
+                    end
                 end
             end
 
