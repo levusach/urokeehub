@@ -5557,40 +5557,61 @@ do
     RuntimeEnvironment.uorkeeThirdPersonCleanup = state.Cleanup
 
     state.ArmParts = {}
-    state.ResetArms = function()
-        for part, previous in pairs(state.ArmParts) do
-            if part.Parent then part.LocalTransparencyModifier = previous end
+    state.ReleaseArm = function(object, saved)
+        state.ArmParts[object] = nil
+        if object.Parent then
+            object[saved.key] = saved.original
+            if saved.modifier ~= nil then object.LocalTransparencyModifier = saved.modifier end
         end
-        table.clear(state.ArmParts)
+    end
+
+    state.ResetArms = function()
+        for object, saved in pairs(state.ArmParts) do
+            state.ReleaseArm(object, saved)
+        end
     end
 
     state.HideArms = function(view)
         local models = workspace:FindFirstChild("ViewModels")
         local folder = models and models:FindFirstChild("FirstPerson")
-        local prefix = LocalPlayer.Name .. " - "
-        local function hide(part)
-            if not part or not part:IsA("BasePart") then return end
-            if state.ArmParts[part] == nil then
-                state.ArmParts[part] = part.LocalTransparencyModifier
+        local prefix = LocalPlayer.Name:lower() .. " - "
+        local function hide(object)
+            local mesh = object:IsA("SpecialMesh")
+            if not mesh and not object:IsA("BasePart") and not object:IsA("Decal") then return end
+            local key = mesh and "Scale" or "Transparency"
+            local saved = state.ArmParts[object]
+            if not saved then
+                saved = {key = key, original = object[key]}
+                if object:IsA("BasePart") then saved.modifier = object.LocalTransparencyModifier end
+                state.ArmParts[object] = saved
             end
-            part.LocalTransparencyModifier = 1
+            saved.visibleThisFrame = true
+            local value = mesh and Vector3.zero or 1
+            if object[key] ~= value then object[key] = value end
+            if saved.modifier ~= nil and object.LocalTransparencyModifier ~= 1 then
+                object.LocalTransparencyModifier = 1
+            end
         end
         local function scan(container)
             for _, model in ipairs(container:GetChildren()) do
-                if model.Name:sub(1, #prefix) == prefix then
-                    hide(model:FindFirstChild("LeftArm"))
-                    hide(model:FindFirstChild("RightArm"))
+                if model.Name:lower():sub(1, #prefix) == prefix then
+                    for _, arm in ipairs(model:GetChildren()) do
+                        local name = arm.Name:lower():gsub("[ _%-]", "")
+                        if name == "leftarm" or name == "rightarm" then
+                            hide(arm)
+                            for _, child in ipairs(arm:GetDescendants()) do hide(child) end
+                        end
+                    end
                 end
             end
         end
         if folder then scan(folder) end
         scan(view)
-        for part, previous in pairs(state.ArmParts) do
-            local model = part.Parent
-            if not model or not model.Parent or (model.Parent ~= folder and model.Parent ~= view)
-                or model.Name:sub(1, #prefix) ~= prefix then
-                if model then part.LocalTransparencyModifier = previous end
-                state.ArmParts[part] = nil
+        for object, saved in pairs(state.ArmParts) do
+            if saved.visibleThisFrame then
+                saved.visibleThisFrame = false
+            else
+                state.ReleaseArm(object, saved)
             end
         end
     end
