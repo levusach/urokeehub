@@ -5045,7 +5045,8 @@ RunService:BindToRenderStep("uorkeeESP", Enum.RenderPriority.Camera.Value, funct
     end
 end)
 
-RunService:BindToRenderStep("uorkeeAimlock", Enum.RenderPriority.Camera.Value + 1, function()
+-- Third person places the camera at Last + 5. Use that frame's final origin.
+RunService:BindToRenderStep("uorkeeAimlock", Enum.RenderPriority.Last.Value + 6, function()
     if not aimbotBindActive() then
         RuntimeEnvironment.uorkeeAimTargetPart = nil
         return
@@ -5058,12 +5059,17 @@ RunService:BindToRenderStep("uorkeeAimlock", Enum.RenderPriority.Camera.Value + 
     local target = closestTarget()
     RuntimeEnvironment.uorkeeAimTargetPart = target
     if not target then return end
-    local goal = CFrame.new(Camera.CFrame.Position, target.Position)
-    Camera.CFrame = Camera.CFrame:Lerp(goal, math.clamp(Settings.AimSpeed / 10, 0, 1))
+    local frame = Camera.CFrame
+    if (target.Position - frame.Position).Magnitude < 0.001 then
+        RuntimeEnvironment.uorkeeAimTargetPart = nil
+        return
+    end
+    local goal = CFrame.lookAt(frame.Position, target.Position)
+    Camera.CFrame = frame:Lerp(goal, math.clamp(Settings.AimSpeed / 10, 0, 1))
 end)
 
 local lastTrigger = -math.huge
-RunService:BindToRenderStep("uorkeeTriggerbot", Enum.RenderPriority.Camera.Value + 2, function()
+RunService:BindToRenderStep("uorkeeTriggerbot", Enum.RenderPriority.Last.Value + 8, function()
     if not triggerbotBindActive() then return end
 
     Camera = workspace.CurrentCamera
@@ -5118,16 +5124,9 @@ RunService:BindToRenderStep("uorkeeTriggerbot", Enum.RenderPriority.Camera.Value
     local head = aimedHead
     if not head or not head:IsDescendantOf(character) then return end
 
-    -- When the aimbot owns the target, finish the last fraction of the camera
-    -- movement in this frame. A tiny one-frame lead compensates for the input
-    -- event being consumed after RenderStepped without aiming outside the head.
+    -- Check the rendered aim without applying a second camera rotation.
     local origin = Camera.CFrame.Position
     local aimPosition = head.Position
-    if aimedHead and not knifeEquipped then
-        local velocity = head.AssemblyLinearVelocity
-        aimPosition += velocity * math.clamp(1 / 90, 0, 0.014)
-        Camera.CFrame = CFrame.new(origin, aimPosition)
-    end
 
     local projected, onScreen = Camera:WorldToViewportPoint(aimPosition)
     if not onScreen or projected.Z <= 0 then return end
