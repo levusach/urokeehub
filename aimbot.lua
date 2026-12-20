@@ -5830,6 +5830,84 @@ do
     RuntimeEnvironment.uorkeeThirdPersonCleanup = state.Cleanup
 
     state.ArmParts = {}
+    state.ClearDisplayWeapon = function()
+        if state.DisplayWeapon then state.DisplayWeapon:Destroy() end
+        state.DisplayWeapon, state.WeaponSource, state.WeaponCount = nil, nil, nil
+        state.WeaponRetry = 0
+    end
+
+    state.BuildDisplayWeapon = function(source)
+        local display = Instance.new("Model")
+        display.Name = "uorkeeFloatingWeapon"
+        local function original(item, key)
+            local saved = state.ArmParts[item]
+            if saved and saved.key == key then return saved.original end
+            return item[key]
+        end
+        local function copy(item)
+            local archived = item.Archivable
+            item.Archivable = true
+            local ok, clone = pcall(item.Clone, item)
+            item.Archivable = archived
+            if ok then return clone end
+        end
+        -- Copy visible geometry only. Joints and scripts belong to the live viewmodel.
+        local function addPart(part)
+            if not part:IsA("BasePart") or original(part,"Transparency") >= 1 then return end
+            local clone = copy(part)
+            if not clone then return end
+            clone:ClearAllChildren()
+            clone.Anchored = true
+            clone.CanCollide = false
+            clone.CanTouch = false
+            clone.CanQuery = false
+            clone.CastShadow = false
+            clone.LocalTransparencyModifier = 0
+            clone.Transparency = original(part,"Transparency")
+            for _, item in ipairs(part:GetChildren()) do
+                if item:IsA("DataModelMesh") or item:IsA("Decal") or item:IsA("SurfaceAppearance") then
+                    local detail = copy(item)
+                    if detail then
+                        detail:ClearAllChildren()
+                        if item:IsA("SpecialMesh") then detail.Scale = original(item,"Scale") end
+                        if item:IsA("Decal") then detail.Transparency = original(item,"Transparency") end
+                        detail.Parent = clone
+                    end
+                end
+            end
+            clone.Parent = display
+        end
+        addPart(source)
+        for _, part in ipairs(source:GetDescendants()) do addPart(part) end
+        if not display:FindFirstChildWhichIsA("BasePart") then display:Destroy() return end
+        local center, size = display:GetBoundingBox()
+        display.WorldPivot = center
+        display:ScaleTo(math.min(1, 3.2 / math.max(size.X, size.Y, size.Z, 0.01)))
+        return display
+    end
+
+    state.PlaceWeapon = function(source, count, root, view)
+        if state.WeaponSource ~= source or state.WeaponCount ~= count then
+            state.ClearDisplayWeapon()
+            state.WeaponSource, state.WeaponCount = source, count
+        end
+        if not source then return end
+        local now = os.clock()
+        if not state.DisplayWeapon and now >= state.WeaponRetry then
+            state.WeaponRetry = now + 0.75
+            local ok, display = pcall(state.BuildDisplayWeapon, source)
+            if not ok or not display then return end
+            state.DisplayWeapon = display
+            state.WeaponRotation = view.CFrame.Rotation:Inverse() * display:GetPivot().Rotation
+        end
+        local display = state.DisplayWeapon
+        if not display then return end
+        local pivot = root.CFrame * CFrame.new(2.6, 1.65 + 0.13*math.sin(now*2.3), 0.25)
+            * CFrame.Angles(0.1, -0.48, 0.08*math.sin(now*1.6)) * state.WeaponRotation
+        display:PivotTo(pivot)
+        if not display.Parent then display.Parent = workspace end
+    end
+
     state.ReleaseArm = function(object, saved)
         state.ArmParts[object] = nil
         if object.Parent then
@@ -5839,12 +5917,13 @@ do
     end
 
     state.ResetArms = function()
+        state.ClearDisplayWeapon()
         for object, saved in pairs(state.ArmParts) do
             state.ReleaseArm(object, saved)
         end
     end
 
-    state.HideArms = function(view)
+    state.HideArms = function(view, root)
         local models = workspace:FindFirstChild("ViewModels")
         local folder = models and models:FindFirstChild("FirstPerson")
         local prefix = LocalPlayer.Name:lower() .. " - "
@@ -5876,16 +5955,25 @@ do
                 object.LocalTransparencyModifier = 1
             end
         end
+        local source, count
         local function scan(container)
             for _, model in ipairs(container:GetChildren()) do
                 if model.Name:lower():sub(1, #prefix) == prefix then
-                    -- ItemVisual and off-hand items are siblings of the arms.
-                    for _, child in ipairs(model:GetDescendants()) do hide(child) end
+                    local children = model:GetDescendants()
+                    local visual = model:FindFirstChild("ItemVisual")
+                    if visual then source, count = visual, 0 end
+                    for _, child in ipairs(children) do
+                        if visual and child:IsA("BasePart") and child:IsDescendantOf(visual) then
+                            count += 1
+                        end
+                        hide(child)
+                    end
                 end
             end
         end
         if folder then scan(folder) end
         scan(view)
+        state.PlaceWeapon(source, count, root, view)
         for object, saved in pairs(state.ArmParts) do
             if saved.visibleThisFrame then
                 saved.visibleThisFrame = false
@@ -5939,7 +6027,7 @@ do
                 state.RestoreVisibility()
                 state.LoadAvatar(character, humanoid)
             end
-            state.HideArms(currentCamera)
+            state.HideArms(currentCamera, root)
             if state.Avatar then
                 state.Avatar.HumanoidRootPart.CFrame = root.CFrame
                 if state.Avatar.Parent ~= workspace then
