@@ -5577,8 +5577,18 @@ do
         local prefix = LocalPlayer.Name:lower() .. " - "
         local function hide(object)
             local mesh = object:IsA("SpecialMesh")
-            if not mesh and not object:IsA("BasePart") and not object:IsA("Decal") then return end
-            local key = mesh and "Scale" or "Transparency"
+            local key
+            if mesh then
+                key = "Scale"
+            elseif object:IsA("BasePart") or object:IsA("Decal") then
+                key = "Transparency"
+            elseif object:IsA("Beam") or object:IsA("Trail") or object:IsA("ParticleEmitter")
+                or object:IsA("Light") or object:IsA("SurfaceGui") or object:IsA("BillboardGui")
+                or object:IsA("Highlight") then
+                key = "Enabled"
+            else
+                return
+            end
             local saved = state.ArmParts[object]
             if not saved then
                 saved = {key = key, original = object[key]}
@@ -5587,6 +5597,7 @@ do
             end
             saved.visibleThisFrame = true
             local value = mesh and Vector3.zero or 1
+            if key == "Enabled" then value = false end
             if object[key] ~= value then object[key] = value end
             if saved.modifier ~= nil and object.LocalTransparencyModifier ~= 1 then
                 object.LocalTransparencyModifier = 1
@@ -5595,13 +5606,8 @@ do
         local function scan(container)
             for _, model in ipairs(container:GetChildren()) do
                 if model.Name:lower():sub(1, #prefix) == prefix then
-                    for _, arm in ipairs(model:GetChildren()) do
-                        local name = arm.Name:lower():gsub("[ _%-]", "")
-                        if name == "leftarm" or name == "rightarm" then
-                            hide(arm)
-                            for _, child in ipairs(arm:GetDescendants()) do hide(child) end
-                        end
-                    end
+                    -- ItemVisual and off-hand items are siblings of the arms.
+                    for _, child in ipairs(model:GetDescendants()) do hide(child) end
                 end
             end
         end
