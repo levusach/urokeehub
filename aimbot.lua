@@ -5405,6 +5405,27 @@ do
         state.VisibilityCharacter = nil
     end
 
+    state.PlayRampage = function(model)
+        local dancer = model:FindFirstChildOfClass("Humanoid")
+        if not dancer or dancer.RigType ~= Enum.HumanoidRigType.R15 then return end
+        local animator = dancer:FindFirstChildOfClass("Animator") or Instance.new("Animator", dancer)
+        local function loop(track)
+            track.Looped = true
+            track.Priority = Enum.AnimationPriority.Action
+        end
+        local listener = animator.AnimationPlayed:Connect(loop)
+        local ok, played = pcall(function()
+            return dancer:PlayEmoteAsync("UorkeeRampage")
+        end)
+        listener:Disconnect()
+        if state.Avatar ~= model or not model.Parent then return end
+        if not ok or not played then
+            warn("uorkee: Rampage Dance unavailable", played)
+            return
+        end
+        for _, track in ipairs(animator:GetPlayingAnimationTracks()) do loop(track) end
+    end
+
     state.LoadAvatar = function(character, humanoid)
         local request = {}
         state.AvatarRequest = request
@@ -5415,13 +5436,21 @@ do
                     and LocalPlayer.Character == character and humanoid.Health > 0
             end
             local rig = humanoid.RigType
+            local function build(description)
+                if rig == Enum.HumanoidRigType.R15 then
+                    pcall(function()
+                        description:AddEmote("UorkeeRampage", 92849748107049)
+                    end)
+                end
+                return Players:CreateHumanoidModelFromDescriptionAsync(description, rig)
+            end
             local ok, model = pcall(function()
                 local description = Players:GetHumanoidDescriptionFromUserIdAsync(LocalPlayer.UserId)
-                return Players:CreateHumanoidModelFromDescriptionAsync(description, rig)
+                return build(description)
             end)
             if not ok and current() then
                 ok, model = pcall(function()
-                    return Players:CreateHumanoidModelFromDescriptionAsync(humanoid:GetAppliedDescription(), rig)
+                    return build(humanoid:GetAppliedDescription())
                 end)
             end
             if not ok then
@@ -5436,7 +5465,7 @@ do
             local body, visualParts = {}, {}
             model.Name = "uorkeeLocalAvatar"
             for _, item in ipairs(model:GetDescendants()) do
-                if item:IsA("BaseScript") or item:IsA("ModuleScript") or item:IsA("Animator") then
+                if item:IsA("BaseScript") or item:IsA("ModuleScript") then
                     item:Destroy()
                 elseif item:IsA("Humanoid") then
                     item.RequiresNeck = false
@@ -5686,6 +5715,7 @@ do
                 state.Avatar.HumanoidRootPart.CFrame = root.CFrame
                 if state.Avatar.Parent ~= workspace then
                     state.Avatar.Parent = workspace
+                    task.defer(state.PlayRampage, state.Avatar)
                     for _, part in ipairs(state.VisualParts) do
                         part.CanCollide = false
                         part.CanTouch = false
