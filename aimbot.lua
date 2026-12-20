@@ -5374,8 +5374,8 @@ do
     state.RestoreVisibility = function()
         state.AvatarRequest = nil
         if state.Avatar then state.Avatar:Destroy() end
-        state.Avatar, state.Pose, state.Hidden = nil, nil, nil
-        state.VisualParts, state.WalkPhase = nil, 0
+        state.Avatar, state.Hidden, state.VisualParts = nil, nil, nil
+        state.ResetArms()
         if state.AppearanceAdded then state.AppearanceAdded:Disconnect() end
         state.AppearanceAdded = nil
         for object, originalTransparency in pairs(state.OriginalLocalTransparency) do
@@ -5417,13 +5417,7 @@ do
                 if state.AvatarRequest == request then state.RestoreVisibility() end
                 return
             end
-            local pose, body, visualParts = {}, {}, {}
-            local motors = {}
-            for _, joint in ipairs(character:GetDescendants()) do
-                if joint:IsA("Motor6D") and joint.Part1 then
-                    motors[joint.Part1.Name] = joint
-                end
-            end
+            local body, visualParts = {}, {}
             model.Name = "uorkeeLocalAvatar"
             for _, item in ipairs(model:GetDescendants()) do
                 if item:IsA("BaseScript") or item:IsA("ModuleScript") or item:IsA("Animator") then
@@ -5446,10 +5440,7 @@ do
                     end
                 elseif item:IsA("Motor6D") and item.Part1 then
                     item.Enabled = true
-                    pose[#pose+1] = {
-                        joint = item, rest = item.C0, source = motors[item.Part1.Name],
-                        name = item.Name:gsub(" ", ""),
-                    }
+                    item.Transform = CFrame.identity
                 end
             end
             -- Only the root follows world space. Keep the avatar's own joint offsets.
@@ -5459,13 +5450,6 @@ do
             end
             local hidden = setmetatable({}, {__mode = "k"})
             local function track(item)
-                if item:IsA("Motor6D") and item.Part1 then
-                    for _, link in ipairs(pose) do
-                        if link.joint.Part1 == nil then continue end
-                        if link.joint.Part1.Name == item.Part1.Name then link.source = item end
-                    end
-                    return
-                end
                 if not item:IsA("BasePart") then return end
                 if (item.Parent == character and body[item.Name])
                     or item:FindFirstAncestorOfClass("Accessory") then
@@ -5474,8 +5458,8 @@ do
             end
             for _, item in ipairs(character:GetDescendants()) do track(item) end
             state.AppearanceAdded = character.DescendantAdded:Connect(track)
-            state.VisualParts, state.WalkPhase = visualParts, 0
-            state.Avatar, state.Pose, state.Hidden = model, pose, hidden
+            state.VisualParts = visualParts
+            state.Avatar, state.Hidden = model, hidden
         end)
     end
 
@@ -5572,43 +5556,55 @@ do
     end
     RuntimeEnvironment.uorkeeThirdPersonCleanup = state.Cleanup
 
-    state.Connections[#state.Connections+1] = RunService.PreSimulation:Connect(function(dt)
+    state.ArmParts = {}
+    state.ResetArms = function()
+        if state.ArmAdded then state.ArmAdded:Disconnect() end
+        state.ArmAdded, state.ArmCamera = nil, nil
+        for part, previous in pairs(state.ArmParts) do
+            if part.Parent then part.LocalTransparencyModifier = previous end
+        end
+        table.clear(state.ArmParts)
+    end
+
+    state.HideArms = function(view)
+        if state.ArmCamera ~= view then
+            state.ResetArms()
+            state.ArmCamera = view
+            local function track(part)
+                if not part:IsA("BasePart") then return end
+                local node = part
+                while node and node ~= view do
+                    local name = node.Name:lower():gsub("[ _%-]", "")
+                    if name:find("arm", 1, true) and not name:find("charm", 1, true)
+                        or name:find("hand", 1, true) and not name:find("handle", 1, true)
+                        or name:find("glove", 1, true) or name:find("sleeve", 1, true) then
+                        if state.ArmParts[part] == nil then
+                            state.ArmParts[part] = part.LocalTransparencyModifier
+                        end
+                        return
+                    end
+                    node = node.Parent
+                end
+            end
+            state.ArmAdded = view.DescendantAdded:Connect(track)
+            for _, item in ipairs(view:GetDescendants()) do track(item) end
+        end
+        for part, previous in pairs(state.ArmParts) do
+            if part:IsDescendantOf(view) then
+                part.LocalTransparencyModifier = 1
+            else
+                if part.Parent then part.LocalTransparencyModifier = previous end
+                state.ArmParts[part] = nil
+            end
+        end
+    end
+
+    state.Connections[#state.Connections+1] = RunService.PreSimulation:Connect(function()
         if not state.VisualParts then return end
         for _, part in ipairs(state.VisualParts) do
             if part.CanCollide then part.CanCollide = false end
             if part.CanTouch then part.CanTouch = false end
             if part.CanQuery then part.CanQuery = false end
-        end
-        local character = state.VisibilityCharacter
-        local root = character and character:FindFirstChild("HumanoidRootPart")
-        if not root then return end
-        local speed = (root.AssemblyLinearVelocity * Vector3.new(1,0,1)).Magnitude
-        state.WalkPhase += math.min(speed, 22) * dt * 0.62
-        local stride = math.sin(state.WalkPhase) * math.clamp(speed/14, 0, 1)
-        local breathing = math.sin(os.clock()*2.6)*0.035
-        local movingArms, movingLegs = false, false
-        for _, link in ipairs(state.Pose) do
-            local source = link.source
-            if source and source.Parent and source.Enabled and source.Transform ~= CFrame.identity then
-                if link.name:find("Shoulder") then movingArms = true end
-                if link.name:find("Hip") then movingLegs = true end
-            end
-        end
-        for _, link in ipairs(state.Pose) do
-            local source, name = link.source, link.name
-            local transform = source and source.Parent and source.Enabled and source.Transform or CFrame.identity
-            local side = name:find("Left") and -1 or 1
-            local angle
-            if not movingArms and name:find("Shoulder") then
-                angle = side*stride*0.52 + breathing
-            elseif not movingLegs and name:find("Hip") then
-                angle = -side*stride*0.62
-            end
-            if angle then
-                local axis = link.rest:VectorToObjectSpace(Vector3.new(1,0,0))
-                transform = CFrame.fromAxisAngle(axis, angle)
-            end
-            link.joint.Transform = transform
         end
     end)
 
@@ -5646,6 +5642,7 @@ do
                 state.RestoreVisibility()
                 state.LoadAvatar(character, humanoid)
             end
+            state.HideArms(currentCamera)
             if state.Avatar then
                 state.Avatar.HumanoidRootPart.CFrame = root.CFrame
                 if state.Avatar.Parent ~= workspace then
