@@ -311,6 +311,8 @@ local Settings = {
     FlyKey = Enum.KeyCode.F,
     FlyBindMode = "Toggle",
     ThirdPersonKey = Enum.KeyCode.H,
+    EmoteKey = Enum.KeyCode.G,
+    DanceIndex = 1,
     ThirdPersonBindMode = "Toggle",
     TeleportOffset = 3,
     TeleportWhitelist = {"fffdtrrrr","rivalsmaster_new"
@@ -374,6 +376,7 @@ local ConfigKeys = {
     "NoclipKey", "NoclipBindMode",
     "FlyKey", "FlyBindMode",
     "ThirdPersonKey", "ThirdPersonBindMode",
+    "EmoteKey", "DanceIndex",
     "TeleportOffset", "TeleportWhitelist",
 }
 
@@ -426,6 +429,7 @@ RuntimeEnvironment.uorkeeConfigSections = {
         InfiniteJumpEnabled = true,
         ForceThirdPersonEnabled = true,
         ThirdPersonDistance = true,
+        DanceIndex = true,
         FakeLagEnabled = true,
         FakeLagHold = true,
         FakeLagRelease = true,
@@ -447,6 +451,7 @@ RuntimeEnvironment.uorkeeConfigSections = {
         FlyKey = true,
         FlyBindMode = true,
         ThirdPersonKey = true,
+        EmoteKey = true,
         ThirdPersonBindMode = true,
     },
     Appearance = {
@@ -483,6 +488,7 @@ local BindingSettingKeys = {
     NoclipKey = true,
     FlyKey = true,
     ThirdPersonKey = true,
+    EmoteKey = true,
 }
 
 local BindModeSettingKeys = {
@@ -2053,6 +2059,18 @@ addBindControl("Triggerbot", "TriggerbotKey", "TriggerbotBindMode")
 addBindControl("Noclip", "NoclipKey", "NoclipBindMode")
 addBindControl("Fly", "FlyKey", "FlyBindMode")
 addBindControl("Third Person", "ThirdPersonKey", "ThirdPersonBindMode")
+do
+    local button = keyButton:Clone()
+    button.Parent = Content
+    button.Text = "   Emote Wheel (hold): [" .. bindingDisplay(Settings.EmoteKey) .. "]"
+    BindKeyButtons.EmoteKey = button
+    BindLabels.EmoteKey = "Emote Wheel (hold)"
+    addLiquidHover(button, 0.34, 0.23)
+    button.MouseButton1Click:Connect(function()
+        waitingForBindingSetting = "EmoteKey"
+        button.Text = "   Press any key or mouse button..."
+    end)
+end
 
 refreshKeyButtons = function()
     for settingKey, button in pairs(BindKeyButtons) do
@@ -5387,6 +5405,7 @@ do
     end
 
     state.RestoreVisibility = function()
+        if state.CloseWheel then state.CloseWheel(false) end
         state.Dance = nil
         state.AvatarRequest = nil
         if state.Avatar then state.Avatar:Destroy() end
@@ -5405,11 +5424,24 @@ do
         state.VisibilityCharacter = nil
     end
 
-    state.PlayRampage = function(model)
+    state.Emotes = {
+        {"Rampage", 92849748107049}, {"Griddy", 94390673851036},
+        {"Gangnam Style", 116999664042964}, {"Floss", 5917570207},
+        {"Wednesday", 111307624328140}, {"Caramelldansen", 130815097772428},
+    }
+    state.PlayDance = function(model)
         if model ~= state.Avatar or not model.Parent then return end
+        local index = state.Emotes[Settings.DanceIndex] and Settings.DanceIndex or 1
+        local emote = state.Emotes[index]
+        local previous = state.Dance
+        if previous then
+            if previous.track then previous.track:Stop(0.1) end
+            if previous.clip then previous.clip:Destroy() end
+            for _, link in pairs(previous.joints) do link.motor.C0 = link.rest end
+        end
         local dancer = model:FindFirstChildOfClass("Humanoid")
         if not dancer then return end
-        local dance = {joints = {}, start = os.clock()}
+        local dance = {joints = {}, start = os.clock(), index = index}
         state.Dance = dance
         for _, joint in ipairs(model:GetDescendants()) do
             if joint:IsA("Motor6D") then
@@ -5422,6 +5454,7 @@ do
             return state.Dance == dance and state.Avatar == model and model.Parent ~= nil
         end
         local function verify(track)
+            dance.track = track
             track.Looped = true
             track.Priority = Enum.AnimationPriority.Action
             local deadline = os.clock() + 4
@@ -5439,7 +5472,7 @@ do
         end
         -- Catalog emotes wrap an Animation with its own playback ID.
         local direct, result = pcall(function()
-            local objects = game:GetObjects("rbxassetid://92849748107049")
+            local objects = game:GetObjects("rbxassetid://" .. tostring(emote[2]))
             local id
             for _, object in ipairs(objects) do
                 local clip = object:IsA("Animation") and object or object:FindFirstChildWhichIsA("Animation", true)
@@ -5449,28 +5482,140 @@ do
             if not current() or not id or id == "" then return false end
             local clip = Instance.new("Animation")
             clip.AnimationId = id
+            dance.clip = clip
             clip.Parent = model
             local track = animator:LoadAnimation(clip)
             track:Play(0.15)
             return verify(track)
         end)
         if (direct and result) or not current() then return end
+        local before = {}
+        for _, track in ipairs(animator:GetPlayingAnimationTracks()) do before[track] = true end
         local ok, played = pcall(function()
-            return dancer:PlayEmoteAsync("UorkeeRampage")
+            return dancer:PlayEmoteAsync("UorkeeDance" .. index)
         end)
-        if not current() then return end
+        if not current() then
+            if model.Parent then
+                for _, t in ipairs(animator:GetPlayingAnimationTracks()) do
+                    if not before[t] and t ~= (state.Dance and state.Dance.track) then t:Stop(0) end
+                end
+            end
+            return
+        end
         if ok and played then
             for _, track in ipairs(animator:GetPlayingAnimationTracks()) do
-                if verify(track) or not current() then return end
+                if not before[track] and (verify(track) or not current()) then return end
             end
         end
         warn("uorkee: using local dance", result, played)
     end
 
+    state.BuildWheel = function()
+        local wheel = create("Frame", ScreenGui, {
+            Name="EmoteWheel", Size=UDim2.fromOffset(420,420), AnchorPoint=Vector2.new(.5,.5),
+            Position=UDim2.fromScale(.5,.5), BackgroundColor3=Color3.fromRGB(9,12,22),
+            BackgroundTransparency=.17, BorderSizePixel=0, Visible=false, ZIndex=200,
+        })
+        addCorner(wheel,210)
+        local edge = addStroke(wheel,themeColor(),2,.22)
+        local scale = create("UIScale",wheel,{Scale=1})
+        local function label(parent,text,x,y,w,h,size)
+            return create("TextLabel",parent,{
+                Text=text, AnchorPoint=Vector2.new(.5,.5), Position=UDim2.fromOffset(x,y),
+                Size=UDim2.fromOffset(w,h), Font=Enum.Font.GothamBold, TextSize=size,
+                BackgroundTransparency=1, TextColor3=Color3.new(1,1,1), BorderSizePixel=0,
+            })
+        end
+        local hub=label(wheel,"",210,210,158,158,16)
+        hub.BackgroundColor3=Color3.fromRGB(17,21,34)
+        hub.BackgroundTransparency=.05
+        addCorner(hub,79)
+        local ring=addStroke(hub,themeColor(),2,.25)
+        ring.ApplyStrokeMode=Enum.ApplyStrokeMode.Border
+        label(hub,"EMOTES",79,46,120,18,10).TextTransparency=.3
+        local hint=label(hub,"",79,111,135,18,10)
+        local items={}
+        local step=math.pi*2/#state.Emotes
+        for i,emote in ipairs(state.Emotes) do
+            local angle=(i-1)*step
+            local x,y=210+math.sin(angle)*136,210-math.cos(angle)*136
+            local title=label(wheel,emote[1],x,y+12,116,32,13)
+            addCorner(title,14)
+            items[i]={title=title,number=label(wheel,string.format("%02d",i),x,y-15,80,18,12)}
+            create("Frame",wheel,{AnchorPoint=Vector2.new(.5,.5),
+                Position=UDim2.fromOffset(210+math.sin(angle+step/2)*145,210-math.cos(angle+step/2)*145),
+                Size=UDim2.fromOffset(1,104),Rotation=math.deg(angle+step/2),
+                BackgroundColor3=Color3.new(1,1,1),BackgroundTransparency=.8,BorderSizePixel=0})
+        end
+        local dot=create("Frame",wheel,{Size=UDim2.fromOffset(9,9),AnchorPoint=Vector2.new(.5,.5),
+            BackgroundColor3=Color3.new(1,1,1),BorderSizePixel=0,ZIndex=3})
+        addCorner(dot,5)
+        local offset,selected
+        local function update()
+            local pos=offset/scale.Scale
+            local nextIndex=pos.Magnitude>45 and math.floor(math.atan2(pos.X,-pos.Y)/step+.5)%#items+1 or 0
+            dot.Visible=nextIndex~=0
+            if dot.Visible then
+                local pointer=pos.Unit*92
+                dot.Position=UDim2.fromOffset(210+pointer.X,210+pointer.Y)
+            end
+            if selected==nextIndex then return end
+            selected=nextIndex
+            local tint=themeColor():Lerp(Color3.new(1,1,1),.35)
+            edge.Color,ring.Color=tint,tint
+            hub.Text=selected==0 and "Cancel" or state.Emotes[selected][1]
+            hint.Text=selected==0 and "MOVE MOUSE" or "RELEASE TO PLAY"
+            for i,item in ipairs(items) do
+                item.title.BackgroundColor3=tint
+                item.title.BackgroundTransparency=i==selected and .02 or 1
+                item.title.TextColor3=i==selected and Color3.new(0,0,0) or Color3.new(1,1,1)
+                item.number.TextColor3=tint
+                item.number.Text=i==Settings.DanceIndex and "ACTIVE" or string.format("%02d",i)
+            end
+        end
+        state.OpenWheel=function()
+            if wheel.Visible or MenuUI.Open or not state.Active() or not workspace.CurrentCamera then return end
+            local size=workspace.CurrentCamera.ViewportSize
+            scale.Scale=math.clamp(math.min(size.X,size.Y)/520,.35,1)
+            selected,offset=nil,Vector2.zero
+            state.WheelBinding=Settings.EmoteKey
+            wheel.Visible=true
+            update()
+        end
+        state.CloseWheel=function(commit)
+            if not wheel.Visible then return end
+            wheel.Visible=false
+            state.WheelBinding=nil
+            if commit and selected and selected>0 then
+                Settings.DanceIndex=selected
+                queueAutoSave()
+                if state.Avatar and state.Avatar.Parent then task.spawn(state.PlayDance,state.Avatar) end
+            end
+        end
+        state.Connections[#state.Connections+1]=UserInputService.InputChanged:Connect(function(input)
+            if not wheel.Visible or input.UserInputType~=Enum.UserInputType.MouseMovement then return end
+            if UserInputService.MouseBehavior==Enum.MouseBehavior.Default then
+                offset=UserInputService:GetMouseLocation()-wheel.AbsolutePosition-wheel.AbsoluteSize/2
+            else
+                offset+=Vector2.new(input.Delta.X,input.Delta.Y)
+                if offset.Magnitude>150*scale.Scale then offset=offset.Unit*150*scale.Scale end
+            end
+            update()
+        end)
+        state.Connections[#state.Connections+1]=UserInputService.WindowFocusReleased:Connect(function()
+            state.CloseWheel(false)
+        end)
+        ConfigControls.DanceIndex=function(value)
+            Settings.DanceIndex=state.Emotes[value] and value or 1
+            if state.Avatar and state.Avatar.Parent then task.spawn(state.PlayDance,state.Avatar) end
+        end
+    end
+
+    state.BuildWheel()
     state.UpdateDance = function()
         local dance = state.Dance
         if not dance or (dance.track and dance.track.IsPlaying) then return end
-        local phase = (os.clock() - dance.start) * math.pi * 2.1
+        local phase = (os.clock() - dance.start) * math.pi * ({2.1,1.8,2.2,2.6,1.55,2.4})[dance.index]
         local swing, bounce = math.sin(phase), math.cos(2 * phase)
         local function pose(name, x, y, z, drop)
             local link = dance.joints[name]
@@ -5488,6 +5633,22 @@ do
             pose(limb.."Elbow", 0.85-0.55*beat, 0, 0)
             pose(limb.."Hip", 0.4*math.max(0,beat), 0.16*side, 0.11*side)
             pose(limb.."Knee", -0.55*math.max(0,beat), 0, 0)
+            if dance.index == 2 then
+                pose(limb.."Shoulder", 0.65+beat, 0, side*0.2)
+                pose(limb.."Hip", 0.85*math.max(0,beat), 0, side*0.12)
+            elseif dance.index == 3 then
+                pose(limb.."Shoulder", 1.25+0.18*bounce, side*0.42, -side*0.28)
+                pose(limb.."Hip", 0.48*math.max(0,beat),0,side*0.42)
+            elseif dance.index == 4 then
+                pose(limb.."Shoulder", side*bounce*0.44, 0, swing*1.1)
+                pose(limb.."Elbow",0.08,0,0)
+            elseif dance.index == 5 then
+                pose(limb.."Shoulder", 1.3+beat*1.25, 0, side*0.8)
+                pose(limb.."Elbow",1.4*math.max(0,beat),0,0)
+            elseif dance.index == 6 then
+                pose(limb.."Shoulder", 2.55,0,side*0.65)
+                pose(limb.."Elbow",0.6+0.45*bounce,0,0)
+            end
         end
     end
 
@@ -5504,7 +5665,9 @@ do
             local function build(description)
                 if rig == Enum.HumanoidRigType.R15 then
                     pcall(function()
-                        description:AddEmote("UorkeeRampage", 92849748107049)
+                        for i, emote in ipairs(state.Emotes) do
+                            description:AddEmote("UorkeeDance" .. i, emote[2])
+                        end
                     end)
                 end
                 return Players:CreateHumanoidModelFromDescriptionAsync(description, rig)
@@ -5781,7 +5944,7 @@ do
                 state.Avatar.HumanoidRootPart.CFrame = root.CFrame
                 if state.Avatar.Parent ~= workspace then
                     state.Avatar.Parent = workspace
-                    task.defer(state.PlayRampage, state.Avatar)
+                    task.defer(state.PlayDance, state.Avatar)
                     for _, part in ipairs(state.VisualParts) do
                         part.CanCollide = false
                         part.CanTouch = false
@@ -6159,6 +6322,16 @@ MainInputConnection = UserInputService.InputBegan:Connect(function(input, gamePr
         return
     end
 
+    local third = RuntimeEnvironment.uorkeeThirdPersonState
+    if third and third.WheelBinding and input.KeyCode == Enum.KeyCode.Escape then
+        third.CloseWheel(false)
+        return
+    end
+    if third and not gameProcessed and not UserInputService:GetFocusedTextBox()
+        and InputHelpers.Matches(input, Settings.EmoteKey) then
+        third.OpenWheel()
+        if third.WheelBinding then return end
+    end
     if input.UserInputType == Enum.UserInputType.MouseButton1 and not gameProcessed then
         HitSoundAttackHeld = true
         noteLocalAttack(hoveredPlayer())
@@ -6248,6 +6421,10 @@ MainInputConnection = UserInputService.InputBegan:Connect(function(input, gamePr
 end)
 
 MainInputEndedConnection = UserInputService.InputEnded:Connect(function(input)
+    local third = RuntimeEnvironment.uorkeeThirdPersonState
+    if third and third.WheelBinding and InputHelpers.Matches(input, third.WheelBinding) then
+        third.CloseWheel(third.Active() and not MenuUI.Open)
+    end
     if input.UserInputType == Enum.UserInputType.MouseButton1 then
         HitSoundAttackHeld = false
     end
