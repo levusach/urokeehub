@@ -3911,7 +3911,7 @@ end
 
 -- Keep replay buffers in their own function scope to stay below Luau's register limit.
 (function()
-    local replay = {frames = {}, alive = true}
+    local replay = {frames = {}, alive = true, partCache = {}}
     RuntimeEnvironment.uorkeeKillReplay = replay
     local function destroyScene(scene)
         if scene then scene.folder:Destroy() end
@@ -3951,11 +3951,35 @@ end
         destroyScene(replay.pending)
         replay.pending, replay.played = nil, false
         table.clear(replay.frames)
+        for _, entry in pairs(replay.partCache) do
+            entry.added:Disconnect()
+            entry.removing:Disconnect()
+        end
+        table.clear(replay.partCache)
     end
     local function visualPart(part)
         local name = part.Name:lower()
         return part:IsA("BasePart") and name ~= "humanoidrootpart"
             and name ~= "fakemass" and not name:find("hitbox",1,true)
+    end
+    replay.Parts = function(character)
+        local entry=replay.partCache[character]
+        if not entry then
+            entry={dirty=true,used=os.clock()}
+            local function changed() entry.dirty=true end
+            entry.added=character.DescendantAdded:Connect(changed)
+            entry.removing=character.DescendantRemoving:Connect(changed)
+            replay.partCache[character]=entry
+        end
+        entry.used=os.clock()
+        if entry.dirty then
+            entry.parts={}
+            for _, part in ipairs(character:GetDescendants()) do
+                if visualPart(part) then entry.parts[#entry.parts+1]=part end
+            end
+            entry.dirty=false
+        end
+        return entry.parts
     end
     local elapsed = 0
     DeathGlobalConnections[#DeathGlobalConnections+1] = RunService.Heartbeat:Connect(function(dt)
@@ -3974,8 +3998,8 @@ end
                     character=third.Avatar
                 end
                 local actor = {root = root.CFrame, parts = {}, appearance=character}
-                for _, part in ipairs(character:GetDescendants()) do
-                    if visualPart(part) then actor.parts[part] = part.CFrame end
+                for _, part in ipairs(replay.Parts(character)) do
+                    if part.Parent then actor.parts[part] = part.CFrame end
                 end
                 frame.actors[player] = actor
             end
@@ -3983,6 +4007,13 @@ end
         table.insert(replay.frames, frame)
         while replay.frames[2] and frame.time-replay.frames[2].time > 3.5 do
             table.remove(replay.frames,1)
+        end
+        for character, entry in pairs(replay.partCache) do
+            if frame.time-entry.used>4 then
+                entry.added:Disconnect()
+                entry.removing:Disconnect()
+                replay.partCache[character]=nil
+            end
         end
     end)
     replay.Capture = function(victim)
@@ -4203,10 +4234,10 @@ end
         local function enforceCamera()
             if enforcing or not replay.Playing or workspace.CurrentCamera~=view then return end
             enforcing=true
-            view.CameraType=Enum.CameraType.Scriptable
-            view.CFrame=desiredFrame
-            view.Focus=desiredFocus
-            view.FieldOfView=desiredFov
+            if view.CameraType~=Enum.CameraType.Scriptable then view.CameraType=Enum.CameraType.Scriptable end
+            if view.CFrame~=desiredFrame then view.CFrame=desiredFrame end
+            if view.Focus~=desiredFocus then view.Focus=desiredFocus end
+            if math.abs(view.FieldOfView-desiredFov)>.001 then view.FieldOfView=desiredFov end
             enforcing=false
         end
         replay.cameraConnections={}
@@ -6451,6 +6482,29 @@ do
     RuntimeEnvironment.uorkeeThirdPersonCleanup = state.Cleanup
 
     state.ArmParts = {}
+    state.ViewCache = {}
+    state.ViewParts = function(model)
+        local entry=state.ViewCache[model]
+        if not entry then
+            entry={dirty=true}
+            local function changed() entry.dirty=true end
+            entry.added=model.DescendantAdded:Connect(changed)
+            entry.removing=model.DescendantRemoving:Connect(changed)
+            state.ViewCache[model]=entry
+        end
+        if entry.dirty then
+            entry.parts=model:GetDescendants()
+            entry.visual=model:FindFirstChild("ItemVisual")
+            entry.count=0
+            if entry.visual then
+                for _, part in ipairs(entry.parts) do
+                    if part:IsA("BasePart") and part:IsDescendantOf(entry.visual) then entry.count+=1 end
+                end
+            end
+            entry.dirty=false
+        end
+        return entry
+    end
     state.ClearDisplayWeapon = function()
         if state.DisplayWeapon then state.DisplayWeapon:Destroy() end
         state.DisplayWeapon, state.WeaponSource, state.WeaponCount = nil, nil, nil
@@ -6538,6 +6592,11 @@ do
     end
 
     state.ResetArms = function()
+        for _, entry in pairs(state.ViewCache) do
+            entry.added:Disconnect()
+            entry.removing:Disconnect()
+        end
+        table.clear(state.ViewCache)
         state.ClearDisplayWeapon()
         for object, saved in pairs(state.ArmParts) do
             state.ReleaseArm(object, saved)
@@ -6545,6 +6604,7 @@ do
     end
 
     state.HideArms = function(view, root)
+        local now=os.clock()
         local models = workspace:FindFirstChild("ViewModels")
         local folder = models and models:FindFirstChild("FirstPerson")
         local prefix = LocalPlayer.Name:lower() .. " - "
@@ -6580,20 +6640,24 @@ do
         local function scan(container)
             for _, model in ipairs(container:GetChildren()) do
                 if model.Name:lower():sub(1, #prefix) == prefix then
-                    local children = model:GetDescendants()
-                    local visual = model:FindFirstChild("ItemVisual")
-                    if visual then source, count = visual, 0 end
-                    for _, child in ipairs(children) do
-                        if visual and child:IsA("BasePart") and child:IsDescendantOf(visual) then
-                            count += 1
-                        end
-                        hide(child)
+                    local entry=state.ViewParts(model)
+                    entry.seen=now
+                    if entry.visual then source,count=entry.visual,entry.count end
+                    for _, child in ipairs(entry.parts) do
+                        if child.Parent then hide(child) end
                     end
                 end
             end
         end
         if folder then scan(folder) end
         scan(view)
+        for model, entry in pairs(state.ViewCache) do
+            if entry.seen~=now then
+                entry.added:Disconnect()
+                entry.removing:Disconnect()
+                state.ViewCache[model]=nil
+            end
+        end
         state.PlaceWeapon(source, count, root, view)
         for object, saved in pairs(state.ArmParts) do
             if saved.visibleThisFrame then
