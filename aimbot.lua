@@ -4063,12 +4063,74 @@ end
                         if not child:IsA("DataModelMesh") and not child:IsA("Decal")
                             and not child:IsA("SurfaceAppearance") then child:Destroy() end
                     end
-                    copy.Anchored, copy.CanCollide, copy.CanQuery, copy.CanTouch = true,false,false,false
+                    copy.Anchored, copy.CanCollide, copy.CanQuery, copy.CanTouch = true,false,true,false
                     copy.LocalTransparencyModifier = 0
                     copy.Parent = world
                 end
             end
         end
+    end
+    replay.ChooseAngle = function(scene, world, aspect)
+        local frames = scene.frames
+        local enemy = scene.actors[2].player
+        local samples = {}
+        local separation = 0
+        for i = 0, 5 do
+            local frame = frames[1+math.floor((#frames-1)*i/5)]
+            local shooter = frame.actors[LocalPlayer].root.Position
+            local target = frame.actors[enemy].root.Position
+            separation = math.max(separation,(shooter-target).Magnitude)
+            samples[#samples+1] = {shooter=shooter,target=target,focus=(shooter+target)*.5+Vector3.new(0,1.2,0)}
+        end
+        local final = samples[#samples]
+        local forward = (final.target-final.shooter)*Vector3.new(1,0,1)
+        if forward.Magnitude < .1 then forward=Vector3.new(0,0,-1) end
+        forward=forward.Unit
+        local side = forward:Cross(Vector3.yAxis)
+        local tangent = math.tan(math.rad(29))
+        local radius = math.max(9,(separation*.5+2.5)/(tangent*math.min(aspect,1)) + 2)
+        local parameters = RaycastParams.new()
+        parameters.FilterType=Enum.RaycastFilterType.Exclude
+        parameters.FilterDescendantsInstances={scene.folder}
+        local overlap = OverlapParams.new()
+        overlap.FilterType=Enum.RaycastFilterType.Exclude
+        overlap.FilterDescendantsInstances={scene.folder}
+        overlap.MaxParts=1
+        local best, bestScore = nil,-math.huge
+        for ring = 1, 2 do
+            for _, height in ipairs({3.5,7,11}) do
+                for angle = 0, 11 do
+                    local radians=angle*math.pi/6
+                    local offset=(side*math.cos(radians)+forward*math.sin(radians))
+                        *radius*(ring==1 and 1 or 1.35)+Vector3.new(0,height,0)
+                    local score=12*math.abs(math.cos(radians))-height*.15-(ring-1)*2
+                    for _, sample in ipairs(samples) do
+                        local origin=sample.focus+offset
+                        if #world:GetPartBoundsInBox(CFrame.new(origin),Vector3.new(1.6,1.6,1.6),overlap)>0 then
+                            score-=100
+                        end
+                        local camera=CFrame.lookAt(origin,sample.focus)
+                        for _, point in ipairs({sample.shooter,sample.target}) do
+                            local head=point+Vector3.new(0,2.2,0)
+                            if world:Raycast(origin,head-origin,parameters) then score-=35 else score+=10 end
+                            for _, y in ipairs({-1,2.8}) do
+                                local projected=camera:PointToObjectSpace(point+Vector3.new(0,y,0))
+                                local depth=-projected.Z
+                                if depth <= .1 then
+                                    score-=100
+                                else
+                                    local border=math.max(math.abs(projected.X)/(depth*tangent*aspect),
+                                        math.abs(projected.Y)/(depth*tangent))
+                                    if border>.85 then score-=(border-.85)*60 end
+                                end
+                            end
+                        end
+                    end
+                    if score>bestScore then best,bestScore=offset,score end
+                end
+            end
+        end
+        return best
     end
     replay.Play = function()
         if replay.Playing or replay.played or not replay.pending or not Settings.FinalKillcamEnabled then return end
@@ -4093,6 +4155,10 @@ end
         viewport.CurrentCamera = view
         scene.folder.Parent = world
         pcall(replay.CopyScenery,scene,world)
+        local size = workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize or Vector2.new(1280,720)
+        local aspect = math.max(.4,size.X/math.max(1,size.Y))
+        local ok, offset = pcall(replay.ChooseAngle,scene,world,aspect)
+        if not ok then offset=nil end
         for _, y in ipairs({0,0.9}) do
             create("Frame",overlay,{Position=UDim2.fromScale(0,y),Size=UDim2.fromScale(1,.1),
                 BackgroundColor3=Color3.new(0,0,0),BorderSizePixel=0,ZIndex=2})
@@ -4103,7 +4169,8 @@ end
         local started = os.clock()
         local cursor = 1
         local statueShown = false
-        local function render()
+        local smoothFocus
+        local function render(dt)
             local elapsed = os.clock()-started
             if elapsed >= 4.5 or stopped then replay.Stop() return end
             local progress = math.min(elapsed/3.5,1)
@@ -4118,8 +4185,17 @@ end
                     if first and second then copy.CFrame = first:Lerp(second,alpha) end
                 end
             end
-            view.CFrame = a.camera:Lerp(b.camera,alpha)
-            view.FieldOfView = math.clamp(a.fov+(b.fov-a.fov)*alpha-4*progress,20,110)
+            if offset then
+                local shooter=a.actors[LocalPlayer].root:Lerp(b.actors[LocalPlayer].root,alpha).Position
+                local victim=a.actors[scene.actors[2].player].root:Lerp(b.actors[scene.actors[2].player].root,alpha).Position
+                local focus=(shooter+victim)*.5+Vector3.new(0,1.2,0)
+                smoothFocus=smoothFocus and smoothFocus:Lerp(focus,1-math.exp(-10*(dt or 1/60))) or focus
+                view.CFrame=CFrame.lookAt(smoothFocus+offset,smoothFocus)
+                view.FieldOfView=62-4*progress
+            else
+                view.CFrame = a.camera:Lerp(b.camera,alpha)
+                view.FieldOfView = math.clamp(a.fov+(b.fov-a.fov)*alpha-4*progress,20,110)
+            end
             if elapsed >= 3.5 and not statueShown then
                 statueShown=true
                 if scene.statue then
