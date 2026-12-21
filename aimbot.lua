@@ -3918,10 +3918,33 @@ end
     end
     replay.Stop = function()
         replay.Playing = false
+        RunService:UnbindFromRenderStep("uorkeeFinalKillcamBegin")
         RunService:UnbindFromRenderStep("uorkeeFinalKillcam")
+        for _, connection in ipairs(replay.cameraConnections or {}) do connection:Disconnect() end
+        replay.cameraConnections=nil
+        for object, saved in pairs(replay.hidden or {}) do
+            if object.Parent then object[saved.key]=saved.value end
+        end
+        replay.hidden=nil
         if replay.overlay then replay.overlay:Destroy() replay.overlay = nil end
         destroyScene(replay.scene)
         replay.scene = nil
+        local saved=replay.camera
+        replay.camera=nil
+        if saved and saved.view.Parent and workspace.CurrentCamera==saved.view then
+            saved.view.CameraType=saved.kind
+            if saved.subject and saved.subject.Parent then saved.view.CameraSubject=saved.subject end
+            saved.view.CFrame=saved.frame
+            saved.view.Focus=saved.focus
+            saved.view.FieldOfView=saved.fov
+            local third=RuntimeEnvironment.uorkeeThirdPersonState
+            if third and third.Alive then
+                if third.Active() then
+                    third.EnforceProperties()
+                    third.PositionCamera(saved.view)
+                elseif third.Applied then third.Restore() end
+            end
+        end
     end
     replay.Reset = function()
         replay.Stop()
@@ -3946,7 +3969,11 @@ end
         for _, player in ipairs(Players:GetPlayers()) do
             local character, root = characterInfo(player)
             if character then
-                local actor = {root = root.CFrame, parts = {}}
+                local third=RuntimeEnvironment.uorkeeThirdPersonState
+                if player==LocalPlayer and third and third.Avatar and third.Avatar.Parent then
+                    character=third.Avatar
+                end
+                local actor = {root = root.CFrame, parts = {}, appearance=character}
                 for _, part in ipairs(character:GetDescendants()) do
                     if visualPart(part) then actor.parts[part] = part.CFrame end
                 end
@@ -3975,7 +4002,7 @@ end
             fov=camera and camera.FieldOfView or previous.fov,
         }
         for _, player in ipairs({LocalPlayer,victim}) do
-            local actor = {root=previous.actors[player].root,parts={}}
+            local actor = {root=previous.actors[player].root,parts={},appearance=previous.actors[player].appearance}
             local root = player.Character and player.Character:FindFirstChild("HumanoidRootPart")
             if root then actor.root=root.CFrame end
             for part, frame in pairs(previous.actors[player].parts) do
@@ -3988,28 +4015,58 @@ end
             victim = victim.Name, victimPlayer=victim, deathTime=deathTime}
         scene.folder.Name = "uorkeeFinalKillReplay"
         for _, player in ipairs({LocalPlayer,victim}) do
-            local actor = {player = player, parts = {}}
-            for source in pairs(frames[#frames].actors[player].parts) do
-                if source.Parent then
-                    local original = source.Archivable
-                    source.Archivable = true
-                    local ok, copy = pcall(source.Clone,source)
-                    source.Archivable = original
-                    if ok and copy then
-                        for _, child in ipairs(copy:GetDescendants()) do
-                            if child:IsA("BaseScript") or child:IsA("ModuleScript") or child:IsA("JointInstance")
-                                or child:IsA("Constraint") or child:IsA("BasePart") or child:IsA("Sound")
-                                or child:IsA("ParticleEmitter") or child:IsA("Trail") then child:Destroy() end
+            local sample=frames[#frames].actors[player]
+            local source=sample.appearance or player.Character
+            if not source or not source.Parent then
+                destroyScene(scene)
+                return
+            end
+            local archived={}
+            local function archive(item)
+                archived[item]=item.Archivable
+                item.Archivable=true
+            end
+            archive(source)
+            for _, item in ipairs(source:GetDescendants()) do archive(item) end
+            local ok, model=pcall(source.Clone,source)
+            for item, value in pairs(archived) do item.Archivable=value end
+            if not ok or not model then destroyScene(scene) return end
+            local actor={player=player,parts={},model=model}
+            local function match(original,copy)
+                if sample.parts[original] then actor.parts[original]=copy end
+                local used={}
+                local children=copy:GetChildren()
+                for _, child in ipairs(original:GetChildren()) do
+                    for i, candidate in ipairs(children) do
+                        if not used[i] and child.Name==candidate.Name and child.ClassName==candidate.ClassName then
+                            used[i]=true
+                            match(child,candidate)
+                            break
                         end
-                        copy.Anchored, copy.CanCollide, copy.CanTouch, copy.CanQuery = true,false,false,false
-                        copy.LocalTransparencyModifier = 0
-                        if source.Parent == player.Character then copy.Transparency = 0 end
-                        copy.Parent = scene.folder
-                        actor.parts[source] = copy
                     end
                 end
             end
-            scene.actors[#scene.actors+1] = actor
+            match(source,model)
+            for _, item in ipairs(model:GetDescendants()) do
+                if item:IsA("BaseScript") or item:IsA("ModuleScript") or item:IsA("Animator")
+                    or item:IsA("JointInstance") or item:IsA("Constraint") or item:IsA("Sound")
+                    or item:IsA("ParticleEmitter") or item:IsA("Trail") then
+                    item:Destroy()
+                elseif item:IsA("Humanoid") then
+                    item.RequiresNeck=false
+                    item.EvaluateStateMachine=false
+                    item.DisplayDistanceType=Enum.HumanoidDisplayDistanceType.None
+                elseif item:IsA("BasePart") then
+                    item.Anchored=true
+                    item.CanCollide=false
+                    item.CanTouch=false
+                    item.CanQuery=false
+                    item.LocalTransparencyModifier=0
+                    if item.Parent==model and visualPart(item) then item.Transparency=0 end
+                end
+            end
+            model.Parent=scene.folder
+            scene.actors[#scene.actors+1]=actor
         end
         replay.pending = scene
     end
@@ -4018,54 +4075,16 @@ end
         if not scene or scene.victimPlayer ~= player then return end
         local ok, copy = pcall(statue.Clone,statue)
         if ok and copy then
-            for _, item in ipairs(copy:GetDescendants()) do
-                if item:IsA("Beam") or item:IsA("ParticleEmitter") or item:IsA("Fire")
-                    or item:IsA("PointLight") or item:IsA("BillboardGui") then item:Destroy() end
-            end
             if scene.statue then scene.statue:Destroy() end
             scene.statue=copy
             copy.Parent=scene.folder
+            scene.statueEffects={}
             for _, part in ipairs(copy:GetDescendants()) do
                 if part:IsA("BasePart") then part.LocalTransparencyModifier=1 end
-            end
-        end
-    end
-    replay.CopyScenery = function(scene, world)
-        local final = scene.frames[#scene.frames]
-        local shooter = final.actors[LocalPlayer].root.Position
-        local target = final.actors[scene.actors[2].player].root.Position
-        local parameters = OverlapParams.new()
-        parameters.FilterType = Enum.RaycastFilterType.Exclude
-        local excluded = {DeathStatueFolder}
-        if workspace.CurrentCamera then excluded[#excluded+1] = workspace.CurrentCamera end
-        local models = workspace:FindFirstChild("ViewModels")
-        if models then excluded[#excluded+1] = models end
-        local third = RuntimeEnvironment.uorkeeThirdPersonState
-        if third then
-            if third.Avatar then excluded[#excluded+1] = third.Avatar end
-            if third.DisplayWeapon then excluded[#excluded+1] = third.DisplayWeapon end
-        end
-        for _, player in ipairs(Players:GetPlayers()) do
-            if player.Character then excluded[#excluded+1] = player.Character end
-        end
-        parameters.FilterDescendantsInstances = excluded
-        parameters.MaxParts = 400
-        local center = shooter:Lerp(target,.5)
-        local radius = math.clamp((shooter-target).Magnitude/2+40,40,130)
-        for _, source in ipairs(workspace:GetPartBoundsInRadius(center,radius,parameters)) do
-            if source.Anchored and source.Transparency < 1 then
-                local original = source.Archivable
-                source.Archivable = true
-                local ok, copy = pcall(source.Clone,source)
-                source.Archivable = original
-                if ok and copy then
-                    for _, child in ipairs(copy:GetChildren()) do
-                        if not child:IsA("DataModelMesh") and not child:IsA("Decal")
-                            and not child:IsA("SurfaceAppearance") then child:Destroy() end
-                    end
-                    copy.Anchored, copy.CanCollide, copy.CanQuery, copy.CanTouch = true,false,true,false
-                    copy.LocalTransparencyModifier = 0
-                    copy.Parent = world
+                if part:IsA("Beam") or part:IsA("ParticleEmitter") or part:IsA("Fire")
+                    or part:IsA("Light") or part:IsA("BillboardGui") or part:IsA("Highlight") then
+                    scene.statueEffects[part]=part.Enabled
+                    part.Enabled=false
                 end
             end
         end
@@ -4091,10 +4110,10 @@ end
         local radius = math.max(9,(separation*.5+2.5)/(tangent*math.min(aspect,1)) + 2)
         local parameters = RaycastParams.new()
         parameters.FilterType=Enum.RaycastFilterType.Exclude
-        parameters.FilterDescendantsInstances={scene.folder}
+        parameters.FilterDescendantsInstances=scene.excluded
         local overlap = OverlapParams.new()
         overlap.FilterType=Enum.RaycastFilterType.Exclude
-        overlap.FilterDescendantsInstances={scene.folder}
+        overlap.FilterDescendantsInstances=scene.excluded
         overlap.MaxParts=1
         local best, bestScore = nil,-math.huge
         for ring = 1, 2 do
@@ -4134,30 +4153,75 @@ end
     end
     replay.Play = function()
         if replay.Playing or replay.played or not replay.pending or not Settings.FinalKillcamEnabled then return end
+        local view=workspace.CurrentCamera
+        if not view then return end
         local scene = replay.pending
         replay.pending, replay.scene, replay.Playing, replay.played = nil,scene,true,true
+        replay.camera={view=view,kind=view.CameraType,subject=view.CameraSubject,
+            frame=view.CFrame,focus=view.Focus,fov=view.FieldOfView}
         local third = RuntimeEnvironment.uorkeeThirdPersonState
         if third and third.CloseWheel then third.CloseWheel(false) end
+        local hiddenModels={DeathStatueFolder}
+        local excluded={scene.folder,DeathStatueFolder,view}
+        local models=workspace:FindFirstChild("ViewModels")
+        if models then
+            excluded[#excluded+1]=models
+            hiddenModels[#hiddenModels+1]=models:FindFirstChild("FirstPerson")
+        end
+        if third then
+            for _, model in pairs({third.Avatar,third.DisplayWeapon}) do
+                hiddenModels[#hiddenModels+1]=model
+                excluded[#excluded+1]=model
+            end
+        end
+        for _, player in ipairs(Players:GetPlayers()) do
+            if player.Character then
+                excluded[#excluded+1]=player.Character
+                hiddenModels[#hiddenModels+1]=player.Character
+            end
+        end
+        scene.excluded=excluded
+        replay.hidden={}
+        local function suppressLiveModels()
+            for _, model in ipairs(hiddenModels) do
+                if model.Parent then
+                    for _, item in ipairs(model:GetDescendants()) do
+                        local key
+                        if item:IsA("BasePart") or item:IsA("Decal") then key="LocalTransparencyModifier"
+                        elseif item:IsA("Trail") or item:IsA("ParticleEmitter") or item:IsA("Beam")
+                            or item:IsA("BillboardGui") or item:IsA("Highlight") then key="Enabled" end
+                        if key then
+                            if not replay.hidden[item] then replay.hidden[item]={key=key,value=item[key]} end
+                            if key=="Enabled" then item[key]=false else item[key]=1 end
+                        end
+                    end
+                end
+            end
+        end
+        local desiredFrame,desiredFocus,desiredFov=view.CFrame,view.Focus,view.FieldOfView
+        local enforcing=false
+        local function enforceCamera()
+            if enforcing or not replay.Playing or workspace.CurrentCamera~=view then return end
+            enforcing=true
+            view.CameraType=Enum.CameraType.Scriptable
+            view.CFrame=desiredFrame
+            view.Focus=desiredFocus
+            view.FieldOfView=desiredFov
+            enforcing=false
+        end
+        replay.cameraConnections={}
+        for _, property in ipairs({"CameraType","CFrame","FieldOfView","Focus"}) do
+            replay.cameraConnections[#replay.cameraConnections+1]=view:GetPropertyChangedSignal(property):Connect(enforceCamera)
+        end
         local overlay = create("Frame",ScreenGui,{
-            Size=UDim2.fromScale(1,1), BackgroundColor3=Color3.fromRGB(12,15,21),
+            Size=UDim2.fromScale(1,1), BackgroundTransparency=1,
             BorderSizePixel=0, ZIndex=300,
         })
         replay.overlay = overlay
-        local viewport = create("ViewportFrame",overlay,{
-            Size=UDim2.fromScale(1,1), BackgroundTransparency=1, BorderSizePixel=0,
-            Ambient=Color3.fromRGB(155,155,165), LightColor=Color3.new(1,1,1),
-            LightDirection=Vector3.new(-1,-1,-.5),
-        })
-        local world = Instance.new("WorldModel")
-        world.Parent = viewport
-        local view = Instance.new("Camera")
-        view.Parent = viewport
-        viewport.CurrentCamera = view
-        scene.folder.Parent = world
-        pcall(replay.CopyScenery,scene,world)
+        scene.folder.Parent = workspace
         local size = workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize or Vector2.new(1280,720)
         local aspect = math.max(.4,size.X/math.max(1,size.Y))
-        local ok, offset = pcall(replay.ChooseAngle,scene,world,aspect)
+        local ok, offset = pcall(replay.ChooseAngle,scene,workspace,aspect)
         if not ok then offset=nil end
         for _, y in ipairs({0,0.9}) do
             create("Frame",overlay,{Position=UDim2.fromScale(0,y),Size=UDim2.fromScale(1,.1),
@@ -4172,7 +4236,8 @@ end
         local smoothFocus
         local function render(dt)
             local elapsed = os.clock()-started
-            if elapsed >= 4.5 or stopped then replay.Stop() return end
+            if elapsed >= 4.5 or stopped or workspace.CurrentCamera~=view then replay.Stop() return end
+            suppressLiveModels()
             local progress = math.min(elapsed/3.5,1)
             local frames = scene.frames
             local time = math.clamp(scene.deathTime-3.5+elapsed,frames[1].time,scene.deathTime)
@@ -4190,15 +4255,19 @@ end
                 local victim=a.actors[scene.actors[2].player].root:Lerp(b.actors[scene.actors[2].player].root,alpha).Position
                 local focus=(shooter+victim)*.5+Vector3.new(0,1.2,0)
                 smoothFocus=smoothFocus and smoothFocus:Lerp(focus,1-math.exp(-10*(dt or 1/60))) or focus
-                view.CFrame=CFrame.lookAt(smoothFocus+offset,smoothFocus)
-                view.FieldOfView=62-4*progress
+                desiredFrame=CFrame.lookAt(smoothFocus+offset,smoothFocus)
+                desiredFocus=CFrame.new(smoothFocus)
+                desiredFov=62-4*progress
             else
-                view.CFrame = a.camera:Lerp(b.camera,alpha)
-                view.FieldOfView = math.clamp(a.fov+(b.fov-a.fov)*alpha-4*progress,20,110)
+                desiredFrame = a.camera:Lerp(b.camera,alpha)
+                desiredFocus=desiredFrame*CFrame.new(0,0,-12)
+                desiredFov = math.clamp(a.fov+(b.fov-a.fov)*alpha-4*progress,20,110)
             end
+            enforceCamera()
             if elapsed >= 3.5 and not statueShown then
                 statueShown=true
                 if scene.statue then
+                    for effect, enabled in pairs(scene.statueEffects or {}) do effect.Enabled=enabled end
                     for _, part in ipairs(scene.statue:GetDescendants()) do
                         if part:IsA("BasePart") then part.LocalTransparencyModifier=0 end
                     end
@@ -4211,8 +4280,17 @@ end
                 end
             end
         end
-        render()
-        RunService:BindToRenderStep("uorkeeFinalKillcam",Enum.RenderPriority.Last.Value+30,render)
+        local function safeRender(dt)
+            local ok, message=pcall(render,dt)
+            if not ok then
+                replay.Stop()
+                warn("uorkee killcam render failed",message)
+            end
+        end
+        safeRender()
+        if not replay.Playing then return end
+        RunService:BindToRenderStep("uorkeeFinalKillcamBegin",Enum.RenderPriority.Camera.Value-2,enforceCamera)
+        RunService:BindToRenderStep("uorkeeFinalKillcam",Enum.RenderPriority.Last.Value+30,safeRender)
     end
 end)()
 
@@ -4346,6 +4424,7 @@ do
     end
     local function match(data, model)
         if not model.Parent or model:IsDescendantOf(DeathStatueFolder)
+            or model:FindFirstAncestor("uorkeeFinalKillReplay")
             or Players:GetPlayerFromCharacter(model) or model.Name == "uorkeeLocalAvatar" then return false end
         local torso = model:FindFirstChild("UpperTorso") or model:FindFirstChild("Torso")
         if not torso or not torso:IsA("BasePart") or not model:FindFirstChild("Head")
@@ -6314,6 +6393,7 @@ do
     end
 
     state.EnforceProperties = function()
+        if RuntimeEnvironment.uorkeeKillReplay.Playing then return end
         if state.Enforcing or not state.Active() then return end
         local currentCamera = workspace.CurrentCamera or Camera
         if not currentCamera then return end
@@ -6539,6 +6619,7 @@ do
         view.Focus = CFrame.new(position)
     end
     state.Connections[#state.Connections+1] = RunService.PreSimulation:Connect(function()
+        if RuntimeEnvironment.uorkeeKillReplay.Playing then return end
         if not state.VisualParts then return end
         state.UpdateDance()
         for _, part in ipairs(state.VisualParts) do
@@ -6553,6 +6634,7 @@ do
         Enum.RenderPriority.Last.Value + 5,
         function()
             if not state.Alive or stopped then return end
+            if RuntimeEnvironment.uorkeeKillReplay.Playing then return end
             if not state.Active() then
                 if state.Applied then state.Restore() end
                 local view = workspace.CurrentCamera
