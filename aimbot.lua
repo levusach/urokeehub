@@ -2239,7 +2239,7 @@ Content = MenuUI.Pages.visuals
 MenuUI.BuildTrailCard()
 do
     local page = Content
-    local _, body = MenuUI.makeSettingsCard("Final Killcam", "Replay your last elimination for 3 seconds when all tracked opponents are out.")
+    local _, body = MenuUI.makeSettingsCard("Final Killcam", "3.5 seconds before the elimination, then a 1-second statue hold.")
     Content = body
     addToggle("Final Killcam", Settings.FinalKillcamEnabled, function(enabled)
         Settings.FinalKillcamEnabled = enabled
@@ -3954,7 +3954,7 @@ end
             end
         end
         table.insert(replay.frames, frame)
-        while replay.frames[1] and frame.time-replay.frames[1].time > 3 do
+        while replay.frames[2] and frame.time-replay.frames[2].time > 3.5 do
             table.remove(replay.frames,1)
         end
     end)
@@ -3967,7 +3967,25 @@ end
             if frame.actors[LocalPlayer] and frame.actors[victim] then frames[#frames+1] = frame end
         end
         if #frames < 2 then return end
-        local scene = {folder = Instance.new("Folder"), actors = {}, frames = frames, victim = victim.Name}
+        local deathTime = os.clock()
+        local previous = frames[#frames]
+        local camera = workspace.CurrentCamera
+        local deathFrame = {
+            time=deathTime, actors={}, camera=camera and camera.CFrame or previous.camera,
+            fov=camera and camera.FieldOfView or previous.fov,
+        }
+        for _, player in ipairs({LocalPlayer,victim}) do
+            local actor = {root=previous.actors[player].root,parts={}}
+            local root = player.Character and player.Character:FindFirstChild("HumanoidRootPart")
+            if root then actor.root=root.CFrame end
+            for part, frame in pairs(previous.actors[player].parts) do
+                actor.parts[part] = part.Parent and part.CFrame or frame
+            end
+            deathFrame.actors[player] = actor
+        end
+        frames[#frames+1] = deathFrame
+        local scene = {folder = Instance.new("Folder"), actors = {}, frames = frames,
+            victim = victim.Name, victimPlayer=victim, deathTime=deathTime}
         scene.folder.Name = "uorkeeFinalKillReplay"
         for _, player in ipairs({LocalPlayer,victim}) do
             local actor = {player = player, parts = {}}
@@ -3994,6 +4012,23 @@ end
             scene.actors[#scene.actors+1] = actor
         end
         replay.pending = scene
+    end
+    replay.SetStatue = function(player, statue)
+        local scene = replay.pending
+        if not scene or scene.victimPlayer ~= player then return end
+        local ok, copy = pcall(statue.Clone,statue)
+        if ok and copy then
+            for _, item in ipairs(copy:GetDescendants()) do
+                if item:IsA("Beam") or item:IsA("ParticleEmitter") or item:IsA("Fire")
+                    or item:IsA("PointLight") or item:IsA("BillboardGui") then item:Destroy() end
+            end
+            if scene.statue then scene.statue:Destroy() end
+            scene.statue=copy
+            copy.Parent=scene.folder
+            for _, part in ipairs(copy:GetDescendants()) do
+                if part:IsA("BasePart") then part.LocalTransparencyModifier=1 end
+            end
+        end
     end
     replay.CopyScenery = function(scene, world)
         local final = scene.frames[#scene.frames]
@@ -4067,11 +4102,13 @@ end
             Font=Enum.Font.GothamBold,TextSize=18,TextColor3=themeColor(),ZIndex=3})
         local started = os.clock()
         local cursor = 1
+        local statueShown = false
         local function render()
-            local progress = (os.clock()-started)/3
-            if progress >= 1 or stopped then replay.Stop() return end
+            local elapsed = os.clock()-started
+            if elapsed >= 4.5 or stopped then replay.Stop() return end
+            local progress = math.min(elapsed/3.5,1)
             local frames = scene.frames
-            local time = frames[1].time + progress*(frames[#frames].time-frames[1].time)
+            local time = math.clamp(scene.deathTime-3.5+elapsed,frames[1].time,scene.deathTime)
             while cursor < #frames-1 and frames[cursor+1].time < time do cursor += 1 end
             local a,b = frames[cursor],frames[cursor+1]
             local alpha = math.clamp((time-a.time)/math.max(.001,b.time-a.time),0,1)
@@ -4083,6 +4120,20 @@ end
             end
             view.CFrame = a.camera:Lerp(b.camera,alpha)
             view.FieldOfView = math.clamp(a.fov+(b.fov-a.fov)*alpha-4*progress,20,110)
+            if elapsed >= 3.5 and not statueShown then
+                statueShown=true
+                if scene.statue then
+                    for _, part in ipairs(scene.statue:GetDescendants()) do
+                        if part:IsA("BasePart") then part.LocalTransparencyModifier=0 end
+                    end
+                    for _, part in pairs(scene.actors[2].parts) do part.LocalTransparencyModifier=1 end
+                else
+                    for _, part in pairs(scene.actors[2].parts) do
+                        part.Material=Enum.Material.Neon
+                        part.Color=themeColor()
+                    end
+                end
+            end
         end
         render()
         RunService:BindToRenderStep("uorkeeFinalKillcam",Enum.RenderPriority.Last.Value+30,render)
@@ -4500,6 +4551,7 @@ local function showNeonStatue(player, statue, reason, character)
         reason = reason,
     }
     RuntimeEnvironment.uorkeeConcealBody(ActiveStatues[statue], character)
+    RuntimeEnvironment.uorkeeKillReplay.SetStatue(player,statue)
 
 end
 
