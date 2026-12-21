@@ -3917,18 +3917,33 @@ end
         if scene then scene.folder:Destroy() end
     end
     replay.Stop = function()
+        local wasPlaying = replay.Playing
         replay.Playing = false
+        RunService:UnbindFromRenderStep("uorkeeFinalKillcamBegin")
         RunService:UnbindFromRenderStep("uorkeeFinalKillcam")
+        for object, saved in pairs(replay.hidden or {}) do
+            if object.Parent then object[saved.key] = saved.value end
+        end
+        replay.hidden = nil
         if replay.overlay then replay.overlay:Destroy() replay.overlay = nil end
         destroyScene(replay.scene)
         replay.scene = nil
         local saved = replay.camera
         replay.camera = nil
-        if saved and saved.view.Parent then
+        if saved and saved.view.Parent and workspace.CurrentCamera == saved.view then
             saved.view.CameraType = saved.kind
             if saved.subject and saved.subject.Parent then saved.view.CameraSubject = saved.subject end
             saved.view.CFrame = saved.frame
             saved.view.FieldOfView = saved.fov
+            local third = RuntimeEnvironment.uorkeeThirdPersonState
+            if third and third.Alive and wasPlaying then
+                if third.Active() then
+                    third.EnforceProperties()
+                    third.PositionCamera(saved.view)
+                elseif third.Applied then
+                    third.Restore()
+                end
+            end
         end
     end
     replay.Reset = function()
@@ -4008,6 +4023,28 @@ end
         local scene = replay.pending
         replay.pending, replay.scene, replay.Playing, replay.played = nil,scene,true,true
         replay.camera = {view=view, kind=view.CameraType, subject=view.CameraSubject, frame=view.CFrame, fov=view.FieldOfView}
+        local third = RuntimeEnvironment.uorkeeThirdPersonState
+        if third and third.CloseWheel then third.CloseWheel(false) end
+        replay.hidden = {}
+        local function hideModel(model)
+            if not model then return end
+            for _, item in ipairs(model:GetDescendants()) do
+                local key
+                if item:IsA("BasePart") or item:IsA("Decal") then key = "LocalTransparencyModifier"
+                elseif item:IsA("Trail") then key = "Enabled" end
+                if key then
+                    replay.hidden[item] = {key=key,value=item[key]}
+                    if key == "Enabled" then item[key] = false else item[key] = 1 end
+                end
+            end
+        end
+        if third then hideModel(third.Avatar) hideModel(third.DisplayWeapon) end
+        for _, actor in ipairs(scene.actors) do hideModel(actor.player.Character) end
+        hideModel(DeathStatueFolder)
+        view.CameraType = Enum.CameraType.Scriptable
+        RunService:BindToRenderStep("uorkeeFinalKillcamBegin",Enum.RenderPriority.Camera.Value-2,function()
+            if workspace.CurrentCamera == view then view.CameraType = Enum.CameraType.Scriptable end
+        end)
         scene.folder.Parent = workspace
         local overlay = create("Frame",ScreenGui,{Size=UDim2.fromScale(1,1),BackgroundTransparency=1,ZIndex=300})
         replay.overlay = overlay
@@ -6153,6 +6190,7 @@ do
     end
 
     state.EnforceProperties = function()
+        if RuntimeEnvironment.uorkeeKillReplay.Playing then return end
         if state.Enforcing or not state.Active() then return end
         local currentCamera = workspace.CurrentCamera or Camera
         if not currentCamera then return end
@@ -6363,7 +6401,22 @@ do
         end
     end
 
+    state.PositionCamera = function(view)
+        local character = LocalPlayer.Character
+        local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+        local root = character and character:FindFirstChild("HumanoidRootPart")
+        local focus = character and (character:FindFirstChild("Head") or root)
+        if not humanoid or humanoid.Health <= 0 or not root or not focus then return end
+        local frame = view.CFrame
+        local distance = math.clamp(tonumber(Settings.ThirdPersonDistance) or 8,4,20)
+        local position = focus.Position + root.CFrame:VectorToWorldSpace(humanoid.CameraOffset)
+        view.CameraType = Enum.CameraType.Custom
+        view.CameraSubject = humanoid
+        view.CFrame = CFrame.lookAt(position-frame.LookVector*distance,position,frame.UpVector)
+        view.Focus = CFrame.new(position)
+    end
     state.Connections[#state.Connections+1] = RunService.PreSimulation:Connect(function()
+        if RuntimeEnvironment.uorkeeKillReplay.Playing then return end
         if not state.VisualParts then return end
         state.UpdateDance()
         for _, part in ipairs(state.VisualParts) do
@@ -6445,21 +6498,7 @@ do
                 end
             end
 
-            pcall(function()
-                currentCamera.CameraType = Enum.CameraType.Custom
-                currentCamera.CameraSubject = humanoid
-                local distance = math.clamp(tonumber(Settings.ThirdPersonDistance) or 8, 4, 20)
-                local currentFrame = currentCamera.CFrame
-                local focusPosition = focusPart.Position
-                    + root.CFrame:VectorToWorldSpace(humanoid.CameraOffset)
-                local cameraPosition = focusPosition - currentFrame.LookVector * distance
-                currentCamera.CFrame = CFrame.lookAt(
-                    cameraPosition,
-                    focusPosition,
-                    currentFrame.UpVector
-                )
-                currentCamera.Focus = CFrame.new(focusPosition)
-            end)
+            state.PositionCamera(currentCamera)
         end
     )
 end
@@ -6546,6 +6585,10 @@ do
         Enum.RenderPriority.Last.Value + 7,
         function()
             if not state.Alive or stopped then return end
+            if RuntimeEnvironment.uorkeeKillReplay.Playing then
+                state.RestoreImages()
+                return
+            end
             if not Settings.CustomScopeEnabled then
                 if state.CurrentScope or CustomScopeOverlay.Visible then
                     state.RestoreImages()
