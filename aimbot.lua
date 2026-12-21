@@ -3999,7 +3999,111 @@ local function statueTextFor(player)
     return text
 end
 
-local function showNeonStatue(player, statue, reason)
+do
+    local recent = setmetatable({}, {__mode = "k"})
+    local function restore(body)
+        for object, saved in pairs(body.items) do
+            if object.Parent then object[saved.key] = saved.value end
+        end
+        table.clear(body.items)
+    end
+    local function hide(body, object)
+        local key
+        if object:IsA("BasePart") or object:IsA("Decal") then
+            key = "LocalTransparencyModifier"
+        elseif object:IsA("Highlight") or object:IsA("BillboardGui") then
+            key = "Enabled"
+        else
+            return
+        end
+        if not body.items[object] then
+            body.items[object] = {key = key, value = object[key]}
+        end
+        object[key] = key == "LocalTransparencyModifier" and 1 or false
+    end
+    local function match(data, model)
+        if not model.Parent or model:IsDescendantOf(DeathStatueFolder)
+            or Players:GetPlayerFromCharacter(model) or model.Name == "uorkeeLocalAvatar" then return false end
+        local torso = model:FindFirstChild("UpperTorso") or model:FindFirstChild("Torso")
+        if not torso or not torso:IsA("BasePart") or not model:FindFirstChild("Head")
+            or (torso.Position - data.origin).Magnitude > 7 then return false end
+        local owner = model:GetAttribute("UserId") or model:GetAttribute("OwnerUserId")
+        if owner and tostring(owner) ~= tostring(data.player.UserId) then return false end
+        local name = model.Name:lower()
+        local marked = name:find("ragdoll",1,true) or name:find("corpse",1,true)
+            or model.Parent.Name:lower():find("ragdoll",1,true)
+        local hum = model:FindFirstChildOfClass("Humanoid")
+        local named = name == data.player.Name:lower()
+        if not marked and not (hum and hum.Health <= 0) then return false end
+        return named or owner ~= nil or name:find(data.player.Name:lower(),1,true) ~= nil
+            or (marked and (torso.Position - data.origin).Magnitude <= 3 and not (hum and hum.Health > 0))
+    end
+    local function conceal(data, model)
+        if data.bodies[model] then return end
+        local body = {items = {}}
+        data.bodies[model] = body
+        for _, object in ipairs(model:GetDescendants()) do hide(body, object) end
+    end
+    DeathGlobalConnections[#DeathGlobalConnections+1] = workspace.DescendantAdded:Connect(function(object)
+        if object:IsA("Model") and not object:IsDescendantOf(DeathStatueFolder) then
+            recent[object] = os.clock()
+        elseif object:IsA("BasePart") and (object.Name == "UpperTorso" or object.Name == "Torso") then
+            if object.Parent then recent[object.Parent] = os.clock() end
+        end
+    end)
+    local elapsed = 0
+    DeathGlobalConnections[#DeathGlobalConnections+1] = RunService.Heartbeat:Connect(function(dt)
+        elapsed += dt
+        if elapsed < 0.1 then return end
+        elapsed = 0
+        local now = os.clock()
+        for model, time in pairs(recent) do
+            if now-time > 2 or not model.Parent then recent[model] = nil end
+        end
+        for statue, data in pairs(ActiveStatues) do
+            if not statue.Parent then
+                data.releaseBodies()
+                continue
+            end
+            if now-data.createdAt < 2 then
+                for model in pairs(recent) do
+                    if match(data, model) then conceal(data, model) end
+                end
+            end
+            for model, body in pairs(data.bodies) do
+                local tracker = DeathTrackers[data.player]
+                local aliveAgain = tracker and tracker.current
+                    and tracker.current.character == model and not tracker.current.dead
+                if not model.Parent or (Players:GetPlayerFromCharacter(model) and
+                    (model ~= data.character or aliveAgain)) then
+                    restore(body)
+                    data.bodies[model] = nil
+                else
+                    for object, saved in pairs(body.items) do
+                        if not object:IsDescendantOf(model) then
+                            if object.Parent then object[saved.key] = saved.value end
+                            body.items[object] = nil
+                        end
+                    end
+                    for _, object in ipairs(model:GetDescendants()) do hide(body, object) end
+                end
+            end
+        end
+    end)
+    RuntimeEnvironment.uorkeeConcealBody = function(data, character)
+        data.character, data.createdAt, data.bodies = character, os.clock(), {}
+        data.releaseBodies = function()
+            for _, body in pairs(data.bodies) do restore(body) end
+            table.clear(data.bodies)
+        end
+        if character and character.Parent then conceal(data, character) end
+        for model in pairs(recent) do
+            if match(data, model) then conceal(data, model) end
+        end
+    end
+end
+
+local function showNeonStatue(player, statue, reason, character)
     if not statue or stopped or not DeathStatuesAlive then
         if statue then pcall(function() statue:Destroy() end) end
         return
@@ -4199,11 +4303,13 @@ local function showNeonStatue(player, statue, reason)
         outline = outline,
         reason = reason,
     }
+    RuntimeEnvironment.uorkeeConcealBody(ActiveStatues[statue], character)
 
 end
 
 local function clearActiveDeathStatues()
-    for statue in pairs(ActiveStatues) do
+    for statue, data in pairs(ActiveStatues) do
+        data.releaseBodies()
         pcall(function() statue:Destroy() end)
     end
     table.clear(ActiveStatues)
@@ -4215,6 +4321,7 @@ registerRefresh(function(color)
     local fireSecondaryColor = color:Lerp(Color3.new(0, 0, 0), 0.42)
     for statue, data in pairs(ActiveStatues) do
         if not statue.Parent then
+            data.releaseBodies()
             ActiveStatues[statue] = nil
         else
             for _, part in ipairs(data.parts) do
@@ -4251,6 +4358,7 @@ do
         local now = os.clock()
         for statue, data in pairs(ActiveStatues) do
             if not statue.Parent then
+                data.releaseBodies()
                 ActiveStatues[statue] = nil
                 continue
             end
@@ -4347,7 +4455,7 @@ local function markDeath(player, character, record, reason, preparedStatue)
         return
     end
     local statue = preparedStatue or prepareNeonStatue(character)
-    showNeonStatue(player, statue, reason)
+    showNeonStatue(player, statue, reason, character)
 end
 
 local function hookCustomValue(player, character, record, valueObject)
@@ -4536,6 +4644,7 @@ local function cleanupDeathStatues()
     if not DeathStatuesAlive then return end
     DeathStatuesAlive = false
     disconnectAll(DeathGlobalConnections)
+    RuntimeEnvironment.uorkeeConcealBody = nil
     for player in pairs(DeathTrackers) do untrackPlayerDeath(player) end
     clearActiveDeathStatues()
     if DeathStatueFolder and DeathStatueFolder.Parent then DeathStatueFolder:Destroy() end
