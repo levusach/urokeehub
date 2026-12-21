@@ -3917,34 +3917,11 @@ end
         if scene then scene.folder:Destroy() end
     end
     replay.Stop = function()
-        local wasPlaying = replay.Playing
         replay.Playing = false
-        RunService:UnbindFromRenderStep("uorkeeFinalKillcamBegin")
         RunService:UnbindFromRenderStep("uorkeeFinalKillcam")
-        for object, saved in pairs(replay.hidden or {}) do
-            if object.Parent then object[saved.key] = saved.value end
-        end
-        replay.hidden = nil
         if replay.overlay then replay.overlay:Destroy() replay.overlay = nil end
         destroyScene(replay.scene)
         replay.scene = nil
-        local saved = replay.camera
-        replay.camera = nil
-        if saved and saved.view.Parent and workspace.CurrentCamera == saved.view then
-            saved.view.CameraType = saved.kind
-            if saved.subject and saved.subject.Parent then saved.view.CameraSubject = saved.subject end
-            saved.view.CFrame = saved.frame
-            saved.view.FieldOfView = saved.fov
-            local third = RuntimeEnvironment.uorkeeThirdPersonState
-            if third and third.Alive and wasPlaying then
-                if third.Active() then
-                    third.EnforceProperties()
-                    third.PositionCamera(saved.view)
-                elseif third.Applied then
-                    third.Restore()
-                end
-            end
-        end
     end
     replay.Reset = function()
         replay.Stop()
@@ -3963,7 +3940,9 @@ end
         if elapsed < 0.05 then return end
         elapsed = 0
         if not replay.alive or not Settings.FinalKillcamEnabled or replay.Playing then return end
-        local frame = {time = os.clock(), actors = {}}
+        local camera = workspace.CurrentCamera
+        if not camera then return end
+        local frame = {time = os.clock(), actors = {}, camera = camera.CFrame, fov = camera.FieldOfView}
         for _, player in ipairs(Players:GetPlayers()) do
             local character, root = characterInfo(player)
             if character then
@@ -4016,50 +3995,81 @@ end
         end
         replay.pending = scene
     end
-    replay.Play = function()
-        if replay.Playing or replay.played or not replay.pending or not Settings.FinalKillcamEnabled then return end
-        local view = workspace.CurrentCamera
-        if not view then return end
-        local scene = replay.pending
-        replay.pending, replay.scene, replay.Playing, replay.played = nil,scene,true,true
-        replay.camera = {view=view, kind=view.CameraType, subject=view.CameraSubject, frame=view.CFrame, fov=view.FieldOfView}
+    replay.CopyScenery = function(scene, world)
+        local final = scene.frames[#scene.frames]
+        local shooter = final.actors[LocalPlayer].root.Position
+        local target = final.actors[scene.actors[2].player].root.Position
+        local parameters = OverlapParams.new()
+        parameters.FilterType = Enum.RaycastFilterType.Exclude
+        local excluded = {DeathStatueFolder}
+        if workspace.CurrentCamera then excluded[#excluded+1] = workspace.CurrentCamera end
+        local models = workspace:FindFirstChild("ViewModels")
+        if models then excluded[#excluded+1] = models end
         local third = RuntimeEnvironment.uorkeeThirdPersonState
-        if third and third.CloseWheel then third.CloseWheel(false) end
-        replay.hidden = {}
-        local function hideModel(model)
-            if not model then return end
-            for _, item in ipairs(model:GetDescendants()) do
-                local key
-                if item:IsA("BasePart") or item:IsA("Decal") then key = "LocalTransparencyModifier"
-                elseif item:IsA("Trail") then key = "Enabled" end
-                if key then
-                    replay.hidden[item] = {key=key,value=item[key]}
-                    if key == "Enabled" then item[key] = false else item[key] = 1 end
+        if third then
+            if third.Avatar then excluded[#excluded+1] = third.Avatar end
+            if third.DisplayWeapon then excluded[#excluded+1] = third.DisplayWeapon end
+        end
+        for _, player in ipairs(Players:GetPlayers()) do
+            if player.Character then excluded[#excluded+1] = player.Character end
+        end
+        parameters.FilterDescendantsInstances = excluded
+        parameters.MaxParts = 400
+        local center = shooter:Lerp(target,.5)
+        local radius = math.clamp((shooter-target).Magnitude/2+40,40,130)
+        for _, source in ipairs(workspace:GetPartBoundsInRadius(center,radius,parameters)) do
+            if source.Anchored and source.Transparency < 1 then
+                local original = source.Archivable
+                source.Archivable = true
+                local ok, copy = pcall(source.Clone,source)
+                source.Archivable = original
+                if ok and copy then
+                    for _, child in ipairs(copy:GetChildren()) do
+                        if not child:IsA("DataModelMesh") and not child:IsA("Decal")
+                            and not child:IsA("SurfaceAppearance") then child:Destroy() end
+                    end
+                    copy.Anchored, copy.CanCollide, copy.CanQuery, copy.CanTouch = true,false,false,false
+                    copy.LocalTransparencyModifier = 0
+                    copy.Parent = world
                 end
             end
         end
-        if third then hideModel(third.Avatar) hideModel(third.DisplayWeapon) end
-        for _, actor in ipairs(scene.actors) do hideModel(actor.player.Character) end
-        hideModel(DeathStatueFolder)
-        view.CameraType = Enum.CameraType.Scriptable
-        RunService:BindToRenderStep("uorkeeFinalKillcamBegin",Enum.RenderPriority.Camera.Value-2,function()
-            if workspace.CurrentCamera == view then view.CameraType = Enum.CameraType.Scriptable end
-        end)
-        scene.folder.Parent = workspace
-        local overlay = create("Frame",ScreenGui,{Size=UDim2.fromScale(1,1),BackgroundTransparency=1,ZIndex=300})
+    end
+    replay.Play = function()
+        if replay.Playing or replay.played or not replay.pending or not Settings.FinalKillcamEnabled then return end
+        local scene = replay.pending
+        replay.pending, replay.scene, replay.Playing, replay.played = nil,scene,true,true
+        local third = RuntimeEnvironment.uorkeeThirdPersonState
+        if third and third.CloseWheel then third.CloseWheel(false) end
+        local overlay = create("Frame",ScreenGui,{
+            Size=UDim2.fromScale(1,1), BackgroundColor3=Color3.fromRGB(12,15,21),
+            BorderSizePixel=0, ZIndex=300,
+        })
         replay.overlay = overlay
+        local viewport = create("ViewportFrame",overlay,{
+            Size=UDim2.fromScale(1,1), BackgroundTransparency=1, BorderSizePixel=0,
+            Ambient=Color3.fromRGB(155,155,165), LightColor=Color3.new(1,1,1),
+            LightDirection=Vector3.new(-1,-1,-.5),
+        })
+        local world = Instance.new("WorldModel")
+        world.Parent = viewport
+        local view = Instance.new("Camera")
+        view.Parent = viewport
+        viewport.CurrentCamera = view
+        scene.folder.Parent = world
+        pcall(replay.CopyScenery,scene,world)
         for _, y in ipairs({0,0.9}) do
             create("Frame",overlay,{Position=UDim2.fromScale(0,y),Size=UDim2.fromScale(1,.1),
-                BackgroundColor3=Color3.new(0,0,0),BorderSizePixel=0})
+                BackgroundColor3=Color3.new(0,0,0),BorderSizePixel=0,ZIndex=2})
         end
         create("TextLabel",overlay,{Position=UDim2.fromScale(.05,.025),Size=UDim2.fromScale(.9,.05),
             BackgroundTransparency=1,Text="FINAL KILL  /  "..LocalPlayer.Name.."  →  "..scene.victim,
-            Font=Enum.Font.GothamBold,TextSize=18,TextColor3=themeColor()})
+            Font=Enum.Font.GothamBold,TextSize=18,TextColor3=themeColor(),ZIndex=3})
         local started = os.clock()
         local cursor = 1
-        RunService:BindToRenderStep("uorkeeFinalKillcam",Enum.RenderPriority.Last.Value+30,function()
+        local function render()
             local progress = (os.clock()-started)/3
-            if progress >= 1 or stopped or workspace.CurrentCamera ~= view then replay.Stop() return end
+            if progress >= 1 or stopped then replay.Stop() return end
             local frames = scene.frames
             local time = frames[1].time + progress*(frames[#frames].time-frames[1].time)
             while cursor < #frames-1 and frames[cursor+1].time < time do cursor += 1 end
@@ -4071,25 +4081,11 @@ end
                     if first and second then copy.CFrame = first:Lerp(second,alpha) end
                 end
             end
-            local shooter = a.actors[LocalPlayer].root:Lerp(b.actors[LocalPlayer].root,alpha)
-            local victim = a.actors[scene.actors[2].player].root:Lerp(b.actors[scene.actors[2].player].root,alpha)
-            local focus = shooter.Position:Lerp(victim.Position,.55)+Vector3.new(0,1.3,0)
-            local offset = shooter.RightVector*(7-progress*2)-shooter.LookVector*6+Vector3.new(0,3,0)
-            local origin = focus+offset
-            local parameters = RaycastParams.new()
-            parameters.FilterType = Enum.RaycastFilterType.Exclude
-            local ignore = {scene.folder,DeathStatueFolder,view}
-            for _, player in ipairs(Players:GetPlayers()) do
-                if player.Character then ignore[#ignore+1]=player.Character end
-            end
-            parameters.FilterDescendantsInstances = ignore
-            local obstruction = workspace:Raycast(focus,offset,parameters)
-            if obstruction then origin = obstruction.Position+obstruction.Normal*.35 end
-            if (origin-focus).Magnitude < .1 then origin=focus+Vector3.new(0,2,0) end
-            view.CameraType = Enum.CameraType.Scriptable
-            view.FieldOfView = 65-8*progress
-            view.CFrame = CFrame.lookAt(origin,focus)
-        end)
+            view.CFrame = a.camera:Lerp(b.camera,alpha)
+            view.FieldOfView = math.clamp(a.fov+(b.fov-a.fov)*alpha-4*progress,20,110)
+        end
+        render()
+        RunService:BindToRenderStep("uorkeeFinalKillcam",Enum.RenderPriority.Last.Value+30,render)
     end
 end)()
 
@@ -6190,7 +6186,6 @@ do
     end
 
     state.EnforceProperties = function()
-        if RuntimeEnvironment.uorkeeKillReplay.Playing then return end
         if state.Enforcing or not state.Active() then return end
         local currentCamera = workspace.CurrentCamera or Camera
         if not currentCamera then return end
@@ -6416,7 +6411,6 @@ do
         view.Focus = CFrame.new(position)
     end
     state.Connections[#state.Connections+1] = RunService.PreSimulation:Connect(function()
-        if RuntimeEnvironment.uorkeeKillReplay.Playing then return end
         if not state.VisualParts then return end
         state.UpdateDance()
         for _, part in ipairs(state.VisualParts) do
@@ -6431,7 +6425,6 @@ do
         Enum.RenderPriority.Last.Value + 5,
         function()
             if not state.Alive or stopped then return end
-            if RuntimeEnvironment.uorkeeKillReplay.Playing then return end
             if not state.Active() then
                 if state.Applied then state.Restore() end
                 local view = workspace.CurrentCamera
